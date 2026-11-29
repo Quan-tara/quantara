@@ -154,7 +154,7 @@ def _reset_if_old(session):
 def _listed_rows(session):
     """Stories on the board that are not in the index rows (Bluesky-origin, everyday) — so every listed story is read."""
     from db.models import Narrative
-    return [{"sid": sid, "title": t, "weighted": 1.0, "company": None, "ts": lt}
+    return [{"sid": sid, "title": t, "weighted": 1.0, "company": None, "ts": lt, "listed": True}
             for sid, t, lt in session.query(Narrative.sid, Narrative.title, Narrative.listed_at)
             .filter(Narrative.status == "LISTED").all() if t]
 
@@ -182,7 +182,15 @@ def record(session, rows, now=None, ask=None):
     for r in rows:
         uniq.setdefault(str(r["sid"])[:16], r)
     seen = {s for (s,) in session.query(BeliefLink.sid).filter(BeliefLink.sid.in_(list(uniq))).all()}
-    todo = sorted([r for s, r in uniq.items() if s not in seen], key=lambda r: -(r.get("weighted") or 0))
+    # listed stories first (players see them), then the heaviest index stories
+    todo = sorted([r for s, r in uniq.items() if s not in seen], key=lambda r: (not r.get("listed"), -(r.get("weighted") or 0)))
+    try:                                         # many rows carry no brand: take it from the headline
+        from engine.everyday import brand_in
+        for r in todo:
+            if not r.get("company"):
+                r["company"] = brand_in([r["title"]]) or None
+    except Exception:
+        pass
     if not todo:
         return 0
     if ask is None:
@@ -275,10 +283,15 @@ def _summary(session, b, now, links=None):
         .filter(BeliefLink.belief_id.in_(ids)).order_by(BeliefLink.ts.desc()).all()
     d3 = sum(1 for l in links if l.ts >= now - 3 * 86400)
     p3 = sum(1 for l in links if now - 6 * 86400 <= l.ts < now - 3 * 86400)
+    try:
+        from engine.everyday import brand_in
+    except Exception:
+        brand_in = lambda ts: None
     brands = []
     for l in links:
-        if l.brand and l.brand.lower() not in [x.lower() for x in brands]:
-            brands.append(l.brand)
+        bn = l.brand or brand_in([l.title or ""])         # older readings stored no brand
+        if bn and bn.lower() not in [x.lower() for x in brands]:
+            brands.append(bn)
     days = [0] * 14
     for l in links:
         k = int((now - l.ts) // 86400)

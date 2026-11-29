@@ -34,7 +34,7 @@ from db.database import Base
 
 BATCH = 20
 DAILY_CALLS = 40
-MAX_CALLS_PER_RUN = 2
+MAX_CALLS_PER_RUN = 3
 LIVE_DAYS = 30
 PROMPT_V = 1
 
@@ -92,11 +92,15 @@ Headlines:
 {heads}
 
 For each headline answer with:
-- narrative: the key of the live narrative it carries (e.g. "b3"), or "new" if it carries a narrative not listed, or "none" if it carries none
-  (store hours, recipes, deals, plain business news with no belief behind it)
+- narrative: the key of the live narrative it carries (e.g. "b3"), or "new" if it carries a narrative not listed, or "none" if it carries none.
+  "none" for: store hours, recipes, deals, menu news, plain business news, and ROUTINE recall or outbreak notices that only report
+  a product, a pathogen or an allergen. A recall or outbreak carries a narrative only when the headline frames a belief about who is
+  to blame or what it says about the system (e.g. "regulators let unsafe meat through", "toddler food is not safe", "big brands hide problems").
+  "Food gets recalled" or "food can be contaminated" is NOT a narrative.
 - if "new": name (2-4 words), claim (one sentence, about the industry or a kind of company, naming no brand), action (what it tells people to do,
   max 8 words), family (one of: prices, shrinkflation, safety, boycott, workers, change, health, service, other)
 - variant: the new twist this headline adds to the narrative (max 10 words), or "" if none
+A claim must be something people could argue about, not a neutral fact.
 Use a live narrative whenever the belief is the same, even if the brand or the details differ. Two new headlines with the same belief get the same name.
 Answer JSON only: {{"items": [{{"id": 1, "narrative": "b3", "variant": ""}}, {{"id": 2, "narrative": "new", "name": "", "claim": "", "action": "", "family": "", "variant": ""}}]}}"""
 
@@ -119,6 +123,24 @@ def _same(a, b):
     return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.5
 
 
+BACKFILL_DAYS = 14
+
+
+def _backfill_rows(session, now):
+    """First run only: the stories behind the themes in the last BACKFILL_DAYS (ThemeTick top lists), each with the
+    time it was first seen — so narratives start with two weeks of history instead of empty."""
+    from db.models import ThemeTick
+    out = {}
+    for ts, top in (session.query(ThemeTick.ts, ThemeTick.top).filter(ThemeTick.ts >= now - BACKFILL_DAYS * 86400)
+                    .order_by(ThemeTick.ts).all()):
+        for item in json.loads(top or "[]"):
+            title, sid, w = item[0], item[1], item[2]
+            if sid and title and sid not in out:
+                out[sid] = {"sid": sid, "title": title, "weighted": w or 0.1, "company": (item[3] if len(item) > 3 else "") or None,
+                            "ts": ts}
+    return list(out.values())
+
+
 def record(session, rows, now=None, ask=None):
     """Called each index reading with the counting story rows ({sid, title, weighted, company}).
     Reads the stories not read yet; returns how many were read."""
@@ -126,6 +148,11 @@ def record(session, rows, now=None, ask=None):
         return 0
     now = now or time.time()
     rows = [r for r in rows or [] if r.get("sid") and r.get("title") and (r.get("weighted") or 0) > 0]
+    if not session.query(BeliefLink.id).first():
+        try:
+            rows = rows + _backfill_rows(session, now)           # first run: two weeks of history
+        except Exception as e:
+            print(f"⚠️ beliefs backfill: {e}")
     if not rows:
         return 0
     uniq = {}
@@ -182,8 +209,11 @@ def record(session, rows, now=None, ask=None):
                     fresh.append((twin, name, claim))
                 bid = twin.id
             if bid:
-                session.query(Belief).filter(Belief.id == bid).update({Belief.last_ts: now})
-            session.add(BeliefLink(sid=str(r["sid"])[:16], belief_id=bid, ts=now, brand=(r.get("company") or "")[:80] or None,
+                b_ = session.query(Belief).filter(Belief.id == bid).first()
+                ts_ = float(r.get("ts") or now)
+                b_.last_ts, b_.first_ts = max(b_.last_ts, ts_), min(b_.first_ts, ts_)
+            ts = float(r.get("ts") or now)
+            session.add(BeliefLink(sid=str(r["sid"])[:16], belief_id=bid, ts=ts, brand=(r.get("company") or "")[:80] or None,
                                    title=r["title"][:240], weight=round(float(r.get("weighted") or 0), 2),
                                    variant=(str(x.get("variant") or "").strip()[:140] or None), v=PROMPT_V))
             done += 1

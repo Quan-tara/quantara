@@ -1506,6 +1506,17 @@ def api_spot_undo(card_sid: str, user_id: str):
         session.close()
 
 
+@app.get("/api/transitions/report")
+def api_transitions_report():
+    """Tipping point detected (complexity science) vs. the practical tip rule, on finished stories. Recorded only."""
+    from engine.transitions import report
+    session = SessionLocal()
+    try:
+        return report(session)
+    finally:
+        session.close()
+
+
 @app.get("/api/moderation/reported")
 def api_moderation_reported(user_id: str):
     """Moderators: posts that players reported and that are still up (or held for review)."""

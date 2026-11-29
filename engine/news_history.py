@@ -4,7 +4,9 @@ News history test (29 Nov 2026) — hundreds of past cases instead of waiting a 
 Live, fewer than one US food trouble story a week starts spreading, so the tip rule would need until 2027 to be
 tested. The past has hundreds. For every tracked brand (engine/reality.BRANDS) and YEARS, from free sources:
 
-  1. GDELT (global news archive): trouble articles about the brand per day — "<brand>" with boycott, lawsuit, recall,
+  Source: Media Cloud's US national news collection since Jan 2023 when MEDIACLOUD_API_KEY is set (29 Nov 2026);
+  otherwise GDELT, whose free search only reaches ~3 months back. Same steps either way:
+  1. GDELT / Media Cloud: trouble articles about the brand per day — "<brand>" with boycott, lawsuit, recall,
      outrage, backlash, scandal, outbreak, shrinkflation… (US, English).
   2. Episodes: a day when trouble coverage jumps (≥ START_MIN articles and ≥ START_X × the brand's normal level of the
      60 days before), at most one per COOLDOWN_D days. Picked mechanically — not remembered crises — so the blow-ups
@@ -33,9 +35,13 @@ from sqlalchemy import Column, Float, Integer, String, Text
 
 from db.database import Base
 
-YEARS = (0,)                      # 0 = the rolling window GDELT's free search covers (about the last 3 months);
-WINDOW_D = 85                     # GDELT DOC 2.0 only searches ~3 months back, so 2023–2025 came back empty (29 Nov 2026).
-                                  # Older years need another archive (Media Cloud, engine/news_history docstring).
+YEARS = (0, 2023, 2024, 2025, 2026)   # 0 = the rolling window GDELT's free search covers (about the last 3 months)
+WINDOW_D = 85                     # GDELT DOC 2.0 only searches ~3 months back (29 Nov 2026) — the fallback without a key.
+MC_YEARS = (2023, 2024, 2025, 2026)   # Media Cloud (MEDIACLOUD_API_KEY set): Jan 2023 up to yesterday, replaces GDELT.
+MC = "https://search.mediacloud.org/api/"
+MC_US_NATIONAL = 34412234         # Media Cloud collection: United States – National
+MC_PAUSE_S = 7                    # Media Cloud allows ~10 requests a minute
+MC_PAGE = 1000
 START_MIN = 5
 START_X = 3.0
 COOLDOWN_D = 30
@@ -105,6 +111,42 @@ def _gdelt(params, tries=4):
     raise RuntimeError("gdelt HTTP 429 (rate limit)")
 
 
+def _mc_key():
+    import os
+    return (os.environ.get("MEDIACLOUD_API_KEY") or "").strip()
+
+
+def _mc(endpoint, params, tries=4):
+    """Media Cloud search API (the same calls as their own python client, mediacloud 5.x)."""
+    key = _mc_key()
+    if not key:
+        raise RuntimeError("no MEDIACLOUD_API_KEY")
+    p = {"platform": "onlinenews-mediacloud", "cs": str(MC_US_NATIONAL), **params}
+    for i in range(tries):
+        r = requests.get(MC + endpoint, params=p, timeout=90,
+                         headers={"Authorization": f"Token {key}", "Accept": "application/json", **UA})
+        _state["mc_calls"] = _state.get("mc_calls", 0) + 1
+        if r.status_code == 429:
+            time.sleep(60 * (i + 1))
+            continue
+        if r.status_code // 100 != 2:
+            raise RuntimeError(f"mediacloud HTTP {r.status_code}: " + r.text[:120].replace("\n", " "))
+        try:
+            return r.json()
+        except Exception:
+            raise RuntimeError("mediacloud said: " + r.text[:150].replace("\n", " "))
+    raise RuntimeError("mediacloud HTTP 429 (rate limit)")
+
+
+def _years():
+    """Media Cloud's years once the key is set, else GDELT's rolling window."""
+    return MC_YEARS if _mc_key() else (0,)
+
+
+def _source(day=None):
+    return "mediacloud" if _mc_key() else "gdelt"
+
+
 def _window(now=None):
     end = datetime.fromtimestamp(now or time.time(), timezone.utc).date() - timedelta(days=1)
     return end - timedelta(days=WINDOW_D), end
@@ -133,9 +175,36 @@ def _query(key):
     return f'{who} ({TROUBLE}) sourcelang:english sourcecountry:US'
 
 
-def fetch_series(key, year, get=_gdelt):
-    """{day: trouble articles} for one brand over the window (year 0 = the rolling window GDELT covers)."""
-    a, b = _window() if year == 0 else (date(year, 1, 1), date(year, 12, 31))
+def _mc_query(key):
+    names = AMBIGUOUS.get(key) or [f'"{key}"']
+    who = names[0] if len(names) == 1 else "(" + " OR ".join(names) + ")"
+    return f"{who} AND ({TROUBLE})"
+
+
+def _mc_range(year):
+    """Media Cloud year: from 2 months before (so January has a normal level to compare with) to the year end —
+    or, for the current year, to yesterday."""
+    end = min(date(year, 12, 31), _window()[1])
+    return date(year - 1, 11, 1), end
+
+
+def fetch_series_mc(key, year, mc=_mc):
+    a, b = _mc_range(year)
+    if b < date(year, 1, 1):
+        return {}
+    data = mc("search/count-over-time", {"q": _mc_query(key), "start": a.isoformat(), "end": b.isoformat()})
+    per = {}
+    for p in ((data.get("count_over_time") or {}).get("counts") or []):
+        d = str(p.get("date"))[:10]
+        per[d] = per.get(d, 0) + int(p.get("count") or 0)
+    return per
+
+
+def fetch_series(key, year, get=_gdelt, mc=_mc):
+    """{day: trouble articles} for one brand: year 0 = GDELT's rolling window, other years = Media Cloud."""
+    if year != 0:
+        return fetch_series_mc(key, year, mc)
+    a, b = _window()
     data = get({"query": _query(key), "mode": "timelinevolraw", "format": "json",
                 "startdatetime": a.strftime("%Y%m%d000000"), "enddatetime": b.strftime("%Y%m%d235959")})
     per = {}
@@ -145,8 +214,9 @@ def fetch_series(key, year, get=_gdelt):
     return per
 
 
-def episodes(series):
-    """[(day, articles, normal)]: days when trouble coverage jumps, one per COOLDOWN_D days."""
+def episodes(series, year=None):
+    """[(day, articles, normal)]: days when trouble coverage jumps, one per COOLDOWN_D days (only days in `year`
+    when given — the months before are just the normal level)."""
     days = sorted(series)
     out, last = [], None
     for i, d in enumerate(days):
@@ -158,28 +228,54 @@ def episodes(series):
             continue
         normal = max(statistics.median(prev), 0.5)
         if v >= START_X * normal and (last is None or (date.fromisoformat(d) - date.fromisoformat(last)).days >= COOLDOWN_D):
-            out.append((d, v, round(normal, 2)))
             last = d
+            if year is None or d[:4] == str(year):
+                out.append((d, v, round(normal, 2)))
     return out
 
 
-def outlets_by_day(key, day, get=_gdelt):
-    """Distinct outlets (domains) per day, cumulative, from day 0 to TIP_DAYS; start = up to the end of day 0
+def _cumulate(d0, items):
+    """items = [(YYYY-MM-DD, outlet)] → distinct outlets so far at the end of days 0..TIP_DAYS."""
+    seen, cum = set(), []
+    for k in range(TIP_DAYS + 1):
+        end = (d0 + timedelta(days=k)).isoformat()
+        for d, o in items:
+            if d and o and d <= end:
+                seen.add(o.lower())
+        cum.append(len(seen))
+    return cum
+
+
+def outlets_by_day_mc(key, day, mc=_mc):
+    d0 = date.fromisoformat(day)
+    a, b = d0 - timedelta(days=1), d0 + timedelta(days=TIP_DAYS)
+    data = mc("search/story-list", {"q": _mc_query(key), "start": a.isoformat(), "end": b.isoformat(),
+                                    "page_size": MC_PAGE, "sort_order": "asc"})
+    st = data.get("stories") or []
+    items = [(str(x.get("publish_date") or "")[:10], x.get("media_name") or x.get("media_url")) for x in st]
+    titles = [(x.get("title") or "")[:160] for x in st[:5]]
+    return _cumulate(d0, items), bool(data.get("pagination_token")), titles
+
+
+def outlets_by_day(key, day, get=_gdelt, mc=_mc):
+    """Distinct outlets per day, cumulative, from day 0 to TIP_DAYS; start = up to the end of day 0
     (the day before counts too, as the story can begin the evening before)."""
+    if _source(day) == "mediacloud":
+        return outlets_by_day_mc(key, day, mc)
     d0 = date.fromisoformat(day)
     a, b = d0 - timedelta(days=1), d0 + timedelta(days=TIP_DAYS)
     data = get({"query": _query(key), "mode": "artlist", "format": "json", "maxrecords": 250, "sort": "dateasc",
                 "startdatetime": a.strftime("%Y%m%d000000"), "enddatetime": b.strftime("%Y%m%d235959")})
     arts = data.get("articles") or []
-    seen, cum = set(), []
-    for k in range(TIP_DAYS + 1):
-        end = (d0 + timedelta(days=k)).strftime("%Y%m%d")
-        for x in arts:
-            if (x.get("seendate") or "")[:8] <= end and x.get("domain"):
-                seen.add(x["domain"].lower())
-        cum.append(len(seen))
+    sd = lambda x: (x.get("seendate") or "")[:8]
+    cum = _cumulate(d0, [(f"{sd(x)[:4]}-{sd(x)[4:6]}-{sd(x)[6:8]}" if len(sd(x)) == 8 else "", x.get("domain")) for x in arts])
     titles = [x.get("title", "")[:160] for x in arts[:5]]
     return cum, len(arts) >= 250, titles
+
+
+def _price_days():
+    first = date(min(MC_YEARS), 1, 1) if _mc_key() else _window()[0]
+    return (date.today() - first).days + 220          # + the year before, for the beta
 
 
 def outcomes(key, day, cache):
@@ -188,13 +284,12 @@ def outcomes(key, day, cache):
     d0 = date.fromisoformat(day)
     out = {"attention_x": None, "ab5": None, "ab20": None}
     wiki, tic = R.BRANDS[key]
-    if ("v", key) not in cache:
+    if ("v", key, day) not in cache:
         try:
-            a, b = _window()
-            cache[("v", key)] = R._pageviews(wiki, a - timedelta(days=60), b)
+            cache[("v", key, day)] = R._pageviews(wiki, d0 - timedelta(days=60), d0 + timedelta(days=TIP_DAYS))
         except Exception:
-            cache[("v", key)] = {}
-    views = cache[("v", key)]
+            cache[("v", key, day)] = {}
+    views = cache[("v", key, day)]
     base = [views[k] for k in views if -45 <= (date.fromisoformat(k) - d0).days <= -15]
     after = [views[k] for k in views if 0 <= (date.fromisoformat(k) - d0).days <= TIP_DAYS]
     if len(base) >= 15 and after:
@@ -202,13 +297,12 @@ def outcomes(key, day, cache):
     if tic:
         if ("p", tic) not in cache:
             try:
-                n = (date.today() - _window()[0]).days + 220
-                cache[("p", tic)] = R._closes(tic, n)
+                cache[("p", tic)] = R._closes(tic, _price_days())
             except Exception:
                 cache[("p", tic)] = {}
         if ("p", R.BENCH) not in cache:
             try:
-                cache[("p", R.BENCH)] = R._closes(R.BENCH, (date.today() - _window()[0]).days + 220)
+                cache[("p", R.BENCH)] = R._closes(R.BENCH, _price_days())
             except Exception:
                 cache[("p", R.BENCH)] = {}
         closes, bench = cache[("p", tic)], cache[("p", R.BENCH)]
@@ -219,28 +313,36 @@ def outcomes(key, day, cache):
     return out
 
 
-def _work(get=_gdelt, sleep=time.sleep, now=None):
+def _work(get=_gdelt, sleep=time.sleep, now=None, mc=_mc):
     """One full pass, resumable: series per brand-year, then episodes, then outlets + outcomes per episode."""
     from db.database import SessionLocal
     from engine import reality as R
     session = SessionLocal()
     cache = {}
     try:
-        session.query(HistSeries).filter(~HistSeries.year.in_(YEARS)).delete(synchronize_session=False)   # old empty years
+        years = _years()
+        session.query(HistSeries).filter(~HistSeries.year.in_(YEARS)).delete(synchronize_session=False)   # retired years
+        if 0 not in years and session.query(HistSeries.id).filter(HistSeries.year == 0).first():
+            # Media Cloud now covers GDELT's window too: drop the GDELT run so no story is counted twice
+            w0 = _window()[0].isoformat()
+            session.query(HistSeries).filter(HistSeries.year == 0).delete(synchronize_session=False)
+            session.query(HistEpisode).filter(HistEpisode.day >= w0).delete(synchronize_session=False)
         session.commit()
+        cur = max(MC_YEARS)
         have = {(b, y) for b, y, t in session.query(HistSeries.brand, HistSeries.year, HistSeries.ts)
-                .filter(HistSeries.status != "ERROR").all() if y != 0 or time.time() - t < 7 * 86400}
+                .filter(HistSeries.status != "ERROR").all() if y not in (0, cur) or time.time() - t < 7 * 86400}
         keys = sorted(R.BRANDS, key=lambda k: (R.BRANDS[k][1] is None, k))       # brands with a share first
         for key in keys:
-            for y in YEARS:
+            for y in years:
                 if (key, y) in have:
                     continue
-                _state["msg"] = f"news series {key} {y}"
+                _state["msg"] = f"news series {key} {y or 'last 3 months'}"
                 session.query(HistSeries).filter(HistSeries.brand == key, HistSeries.year == y).delete()
                 try:
-                    ser = fetch_series(key, y, get)
-                    session.add(HistSeries(brand=key, year=y, status="OK" if ser else "EMPTY", series=json.dumps(ser), ts=time.time()))
-                    eps = episodes(ser)[:MAX_EPISODES_PER_YEAR]
+                    ser = fetch_series(key, y, get, mc)
+                    has = any(v for d, v in ser.items() if y == 0 or d[:4] == str(y))
+                    session.add(HistSeries(brand=key, year=y, status="OK" if has else "EMPTY", series=json.dumps(ser), ts=time.time()))
+                    eps = episodes(ser, y or None)[:MAX_EPISODES_PER_YEAR]
                     old = {d for (d,) in session.query(HistEpisode.day).filter(HistEpisode.brand == key).all()}
                     for d, v, nrm in eps:
                         if d not in old:
@@ -250,13 +352,13 @@ def _work(get=_gdelt, sleep=time.sleep, now=None):
                     if "429" in str(e):
                         sleep(900)                      # GDELT is tired: wait 15 minutes
                 session.commit()
-                sleep(PAUSE_S)
+                sleep(PAUSE_S if y == 0 else MC_PAUSE_S)
         retry = [e for e in session.query(HistEpisode).filter(HistEpisode.status.in_(["NEW", "ERROR"])).order_by(HistEpisode.id).all()
-                 if e.status == "NEW" or "429" in (e.error or "") or "timed out" in (e.error or "")]
+                 if e.status == "NEW" or any(w in (e.error or "") for w in ("429", "timed out", "MEDIACLOUD", "HTTP 5"))]
         for ep in retry:
             _state["msg"] = f"episode {ep.brand} {ep.day}"
             try:
-                cum, trunc, titles = outlets_by_day(ep.brand, ep.day, get)
+                cum, trunc, titles = outlets_by_day(ep.brand, ep.day, get, mc)
                 ep.start, ep.by_day, ep.truncated, ep.titles = cum[0], json.dumps(cum), int(trunc), json.dumps(titles)
                 o = outcomes(ep.brand, ep.day, cache)
                 ep.attention_x, ep.ab5, ep.ab20 = o["attention_x"], o["ab5"], o["ab20"]
@@ -267,7 +369,7 @@ def _work(get=_gdelt, sleep=time.sleep, now=None):
                     session.commit()
                     sleep(900)
             session.commit()
-            sleep(PAUSE_S)
+            sleep(PAUSE_S if _source() == "gdelt" else MC_PAUSE_S)
         _state["msg"] = "finished"
     finally:
         session.close()
@@ -282,15 +384,17 @@ def _thread():
         print(f"⚠️ news history: {e}")
     finally:
         _state["running"] = False
-        print(f"📚 news history: {_state['msg']} ({_state['calls']} GDELT requests)")
+        print(f"📚 news history: {_state['msg']} ({_state['calls']} GDELT, {_state.get('mc_calls', 0)} Media Cloud requests)")
 
 
 def pending(session):
     """Is there still work (brand-years not fetched, episodes not measured)?"""
     from engine import reality as R
-    done = session.query(HistSeries).filter(HistSeries.status != "ERROR", HistSeries.year.in_(YEARS),
-                                            HistSeries.ts >= time.time() - 7 * 86400).count()
-    if done < len(R.BRANDS) * len(YEARS):
+    ok = session.query(HistSeries).filter(HistSeries.status != "ERROR")
+    if _mc_key():
+        if ok.filter(HistSeries.year.in_(MC_YEARS)).count() < len(R.BRANDS) * len(MC_YEARS):
+            return True
+    elif ok.filter(HistSeries.year == 0, HistSeries.ts >= time.time() - 7 * 86400).count() < len(R.BRANDS):
         return True
     return session.query(HistEpisode.id).filter(HistEpisode.status == "NEW").first() is not None
 
@@ -320,7 +424,8 @@ def start():
 
 
 def progress():
-    return {"running": _state["running"], "msg": _state["msg"], "gdelt_requests": _state["calls"]}
+    return {"running": _state["running"], "msg": _state["msg"], "gdelt_requests": _state["calls"],
+            "mediacloud_requests": _state.get("mc_calls", 0), "mediacloud_key": bool(_mc_key())}
 
 
 # ───────────────────────────── results ─────────────────────────────
@@ -343,15 +448,19 @@ def results(session):
     from engine.reality import wilson
     from engine.tipping import CANDIDATES, GROWTHS
     eps = session.query(HistEpisode).filter(HistEpisode.status == "OK").all()
-    series_done = session.query(HistSeries).filter(HistSeries.status != "ERROR", HistSeries.year.in_(YEARS)).count()
-    errors = [e for (e,) in session.query(HistSeries.error).filter(HistSeries.status == "ERROR").limit(3).all()]
-    empty = session.query(HistSeries).filter(HistSeries.status == "EMPTY", HistSeries.year.in_(YEARS)).count()
+    years = _years()
+    q = session.query(HistSeries).filter(HistSeries.year.in_(years))
+    series_done = {("last 3 months" if y == 0 else str(y)): q.filter(HistSeries.year == y, HistSeries.status != "ERROR").count() for y in years}
+    errors = [e for (e,) in session.query(HistSeries.error).filter(HistSeries.status == "ERROR").order_by(HistSeries.id.desc()).limit(3).all()]
+    empty = {("last 3 months" if y == 0 else str(y)): q.filter(HistSeries.year == y, HistSeries.status == "EMPTY").count() for y in years}
+    ep_errors = [f"{e.brand} {e.day}: {e.error}" for e in session.query(HistEpisode).filter(HistEpisode.status == "ERROR")
+                 .order_by(HistEpisode.id.desc()).limit(3).all()]
     cases = []
     for e in eps:
         cum = json.loads(e.by_day or "[]")
         if not cum or (e.start or 0) < 3:
             continue                                   # the live rule only starts at 3 outlets too
-        cases.append({"brand": e.brand, "day": e.day, "start": e.start, "outlets_5d": cum[-1], "truncated": bool(e.truncated),
+        cases.append({"brand": e.brand, "day": e.day, "source": _source(e.day), "start": e.start, "outlets_5d": cum[-1], "truncated": bool(e.truncated),
                       "beyond": (e.attention_x or 0) >= BEYOND_X, "attention_x": e.attention_x, "ab5": e.ab5, "ab20": e.ab20,
                       "titles": json.loads(e.titles or "[]")[:2]})
     defs = {}
@@ -377,9 +486,15 @@ def results(session):
         by_start[f"{lo}–{hi if hi < 10 ** 6 else '…'} outlets at the start"] = {
             "cases": len(cs), "doubled_and_beyond": k, "rate": round(k / len(cs), 3) if cs else None}
     beyond = [c for c in cases if c["beyond"]]
-    return {"progress": progress(), "brands_done": series_done, "brands_total": _brands_total(), "last_errors": errors, "brands_with_no_trouble_news": empty,
-            "window": [d.isoformat() for d in _window()],
-            "episodes": len(eps), "cases": len(cases),
+    by_year = {}
+    for c in cases:
+        by_year[c["day"][:4]] = by_year.get(c["day"][:4], 0) + 1
+    return {"progress": progress(), "brands_done": series_done, "brands_total": _brands_total(), "last_errors": errors,
+            "last_episode_errors": ep_errors, "brands_with_no_trouble_news": empty,
+            "source": _source(),
+            "window": ([f"{min(MC_YEARS)}-01-01", _window()[1].isoformat()] if _mc_key() else [d.isoformat() for d in _window()]),
+            "episodes": len(eps), "episodes_waiting": session.query(HistEpisode).filter(HistEpisode.status == "NEW").count(),
+            "cases": len(cases), "cases_by_year": dict(sorted(by_year.items())),
             "beyond_news_share": round(len(beyond) / len(cases), 3) if cases else None,
             "tip_definitions": defs, "by_start_outlets": by_start, "live_rule_units": live,
             "share_when_attention_spiked": {"5d": _mean([c["ab5"] for c in beyond]), "20d": _mean([c["ab20"] for c in beyond])},
@@ -387,7 +502,7 @@ def results(session):
                                     "20d": _mean([c["ab20"] for c in cases if not c["beyond"]])},
             "examples": sorted(cases, key=lambda c: -c["outlets_5d"])[:15],
             "note": ("Episodes are found mechanically (trouble coverage ≥ 3× normal), so the many stories that fizzled "
-                     "are in, not only remembered crises. GDELT sees far more outlets than our live feeds, so compare "
+                     "are in, not only remembered crises. With MEDIACLOUD_API_KEY: Media Cloud's US national news since Jan 2023; without it, GDELT's last ~3 months. Both see far more outlets than our live feeds, so compare "
                      "relative growth, not absolute outlet numbers. share_* = mean abnormal return in % (beta-adjusted "
                      "vs the S&P 500): a tip definition is useful if tipped stories hurt the share clearly more than the "
                      "others. Research only — the live rule is not changed by this.")}

@@ -737,3 +737,4 @@ from engine.narrative_life import BeliefTerms, BeliefSearch  # noqa: E402,F401
 from engine.miss_audit import MissEvent  # noqa: E402,F401
 from engine.news_history import HistSeries, HistEpisode  # noqa: E402,F401
 from engine.emotion import EmotionTick  # noqa: E402,F401
+from engine.celebrity import CelebTick  # noqa: E402,F401

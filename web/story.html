@@ -1058,7 +1058,11 @@ async function story(sid) {
         ${d.status === "WATCHING" || d.status === "DELISTED" ? "" : `<section class="panel" id="dc"></section>`}
         <section class="panel">
           <div class="ph"><span class="lbl">Coverage</span><span class="tag">${d.articles.length}</span></div>
-          <div class="list">${d.articles.map(art).join("") || `<div class="empty">No articles stored.</div>`}</div>
+          <div class="list">${d.articles.map(art).join("") || (d.bet && d.bet.social ? (() => {
+            const so = d.bet.social, tp = so.top_post || {};
+            return `<div class="note">No news articles yet — this story started on <b>Bluesky</b>: ${so.posts || "?"} posts in 3 hours (${so.x || "?"}× the brand's normal level), ${so.complaints || "?"} of them complaining${so.words && so.words.length ? `, mentioning <i>${esc(so.words.slice(0, 4).join(", "))}</i>` : ""}. News articles appear here as soon as outlets pick it up.</div>
+              ${tp.text ? `<blockquote class="note" style="margin:6px 0;border-left:3px solid var(--border);padding:4px 10px">“${esc(tp.text)}” ${tp.url ? `<a href="${esc(tp.url)}" target="_blank" rel="noopener">open on Bluesky</a>` : ""}</blockquote>` : ""}`;
+          })() : `<div class="empty">No articles stored.</div>`)}</div>
           ${d.status === "WATCHING" ? `<div class="note">Only the lead article is shown until the story is listed — from then on every article is kept.</div>` : ""}
         </section>
       </div>

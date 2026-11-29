@@ -723,3 +723,7 @@ class StoryBridges(Base):
     audience      = Column(Integer, nullable=True)      # followers of the sampled authors, summed
     big_accounts  = Column(Integer, nullable=True)      # sampled authors with 10k+ followers
     status        = Column(String(12), nullable=False, default="OK")
+
+
+# tipping, the scientific version (engine/transitions.py) — its table is created with the others
+from engine.transitions import StoryTransition  # noqa: E402,F401

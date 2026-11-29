@@ -568,6 +568,11 @@ def collect_all_arenas():
         run_behaviour_checks()
     except Exception as e:
         print(f"❌ behaviour recorder error: {e}")
+    try:                                         # 29 Nov 2026: do narratives make people act, and how long do they live
+        from engine.narrative_life import run as _narrative_life
+        _narrative_life()
+    except Exception as e:
+        print(f"❌ narrative behaviour/history error: {e}")
     try:
         from engine.social import run_social_checks
         run_social_checks()

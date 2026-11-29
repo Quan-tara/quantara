@@ -181,6 +181,12 @@ main { max-width: 1240px; margin: 0 auto; padding-top: 18px; display: grid; gap:
 .outlets { display: flex; flex-wrap: wrap; gap: 5px; padding: 12px 14px }
 .note { padding: 12px 14px; font-size: 12px; color: var(--muted); line-height: 1.6 }
 .mk { padding: 12px 14px 0; display: grid; gap: 12px }
+.diff { display: grid; gap: 8px; margin: 4px 0 10px }
+.diff-k { border-left: 3px solid; padding: 2px 0 2px 10px; display: grid; gap: 2px } .diff-k span { font-weight: 700; font-size: 15px }
+.diff-k i { font-style: normal; font-size: 12px; color: var(--muted) }
+.diff-n { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 6px }
+.diff-n div { background: var(--s2); border-radius: 6px; padding: 6px 8px; display: grid; gap: 2px }
+.diff-n b { font-family: var(--mono); font-size: 16px } .diff-n span { font-size: 11px; color: var(--muted); line-height: 1.3 }
 .mk-fam { display: grid; gap: 3px } .mk-big { font-size: 18px; font-weight: 700 } .mk-sub { font-size: 12px; color: var(--muted); line-height: 1.5 }
 .mk-els { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px }
 .mk-el { border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; font-size: 13px; font-weight: 600; color: var(--dim) }
@@ -1162,11 +1168,20 @@ async function loadSpread(sid) {
   el.innerHTML = `<div class="ph"><span class="lbl">How it spread</span><span class="tag">network</span></div>
     <div class="net-wrap">
       <div class="note" style="padding:0 0 6px">News: <b>${sy.outlets || 0}</b> outlet${sy.outlets === 1 ? "" : "s"} — <b>${sy.independent || 0}</b> wrote their own story${sy.reprints ? `, <b>${sy.reprints}</b> reprinted one (linked to the original)` : ""}.
-        ${pe ? ` People: the <b>${pe.accounts}</b> most engaged Bluesky accounts sit in <b>${pe.groups}</b> separate group${pe.groups === 1 ? "" : "s"} (links = who follows whom${pe.largest_share != null ? `; the biggest group holds ${Math.round(pe.largest_share * 100)}%` : ""}). A story that reaches several separate groups can travel far; one stuck in one group usually dies there.` : " People: not checked on Bluesky yet (every 6 h for listed stories)."}</div>
+        ${pe ? ` People: the <b>${pe.accounts}</b> most engaged Bluesky accounts sit in <b>${pe.groups}</b> separate group${pe.groups === 1 ? "" : "s"} (faint lines = who follows whom${pe.largest_share != null ? `; the biggest group holds ${Math.round(pe.largest_share * 100)}%` : ""}). A story that reaches several separate groups can travel far; one stuck in one group usually dies there.` : " People: not checked on Bluesky yet (every 6 h for listed stories)."}</div>
+      ${pe && pe.cascade ? (() => { const c = pe.cascade, K = { "person to person": ["Person to person", "people passed it on to people they follow, over several generations — real viral spread", "var(--red)"],
+          "broadcast": ["Broadcast", "a few accounts told everyone directly — big but shallow, it usually stops when they stop", "var(--amber)"],
+          "mixed": ["Mixed", "partly broadcast, partly passed on", "var(--accent)"],
+          "separately": ["Found separately", "people found it on their own (news, feeds) — no chain of people passing it on yet", "var(--muted)"] }[c.kind] || [c.kind, "", "var(--muted)"];
+        return `<div class="diff"><div class="diff-k" style="border-color:${K[2]}"><span style="color:${K[2]}">${K[0]}</span><i>${K[1]}</i></div>
+          <div class="diff-n"><div><b>${c.generations}</b><span>generation${c.generations === 1 ? "" : "s"}</span></div>
+            <div><b>${Math.round(c.passed_share * 100)}%</b><span>heard it from someone they follow</span></div>
+            <div><b>${c.seeds}</b><span>separate starting point${c.seeds === 1 ? "" : "s"}</span></div>
+            <div><b>${c.structural_virality ?? "–"}</b><span>structural virality (≈2 broadcast · 2.5+ viral)</span></div></div></div>`; })() : ""}
       ${!g.nodes.length ? `<div class="empty">Nothing to draw yet.</div>` : `
       <svg class="net-svg" id="netsvg" role="img" aria-label="Network of outlets and accounts spreading this story"></svg>
-      <div class="net-ctl"><button class="btn ghost" id="netplay">▶ PLAY</button><input type="range" id="nettime" min="0" max="1000" value="1000"><span class="mono" id="netwhen" style="font-size:11px;color:var(--muted)"></span></div>
-      <div class="net-legend"><span><i style="background:var(--amber)"></i>outlet with its own story</span><span><i style="background:var(--muted)"></i>reprint</span>${pe ? `<span><i style="background:var(--accent)"></i>Bluesky account (colour = group, size = followers)</span>` : ""}</div>
+      <div class="net-ctl"><button class="btn ghost" id="netplay" title="Watch it spread again">↻</button><input type="range" id="nettime" min="0" max="1000" value="1000"><span class="mono" id="netwhen" style="font-size:11px;color:var(--muted)"></span></div>
+      <div class="net-legend"><span><i style="background:var(--amber)"></i>outlet with its own story</span><span><i style="background:var(--muted)"></i>reprint</span>${pe ? `<span><i style="background:var(--accent)"></i>Bluesky account (colour = group, size = followers)</span><span><b style="color:var(--text)">→</b> passed it on</span>` : ""}</div>
       <div class="net-tip" id="nettip"></div>`}
     </div>`;
   if (!g.nodes.length || !window.d3) return;
@@ -1183,8 +1198,12 @@ async function loadSpread(sid) {
     .force("x", d3.forceX(d => !hasPeople ? W / 2 : d.layer === "news" ? W * 0.27 : W * 0.7).strength(0.12))
     .force("y", d3.forceY(H / 2).strength(0.08))
     .force("collide", d3.forceCollide(d => r(d) + 2));
+  svg.append("defs").append("marker").attr("id", "arr").attr("viewBox", "0 0 10 10").attr("refX", 9).attr("refY", 5)
+    .attr("markerWidth", 6).attr("markerHeight", 6).attr("orient", "auto").append("path").attr("d", "M0,0L10,5L0,10z").attr("fill", "#f8faff");
   const L = svg.append("g").selectAll("line").data(links).join("line")
-    .attr("stroke", d => d.kind === "reprint" ? "var(--amber)" : "var(--border)").attr("stroke-opacity", 0.6).attr("stroke-width", 1.2);
+    .attr("stroke", d => d.kind === "reprint" ? "var(--amber)" : d.kind === "passed" ? "#f8faff" : "#3a4d6e")
+    .attr("stroke-opacity", d => d.kind === "passed" ? 0.9 : 0.55).attr("stroke-width", d => d.kind === "passed" ? 2 : 1.2)
+    .attr("marker-end", d => d.kind === "passed" ? "url(#arr)" : null);
   const N = svg.append("g").selectAll("circle").data(nodes).join("circle")
     .attr("r", r).attr("stroke", "var(--bg)").attr("stroke-width", 1.5).style("cursor", d => d.url ? "pointer" : "default")
     .attr("fill", d => d.layer === "news" ? (d.kind === "original" ? "var(--amber)" : "var(--muted)") : pal[(d.group || 0) % pal.length]);
@@ -1205,7 +1224,9 @@ async function loadSpread(sid) {
     .on("click", (ev, d) => { if (d.url) window.open(d.url, "_blank", "noopener"); });
   sim.on("tick", () => {
     nodes.forEach(n => { n.x = Math.max(12, Math.min(W - 12, n.x)); n.y = Math.max(24, Math.min(H - 12, n.y)); });
-    L.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+    L.attr("x1", d => d.source.x).attr("y1", d => d.source.y)        // arrows stop at the edge of the target circle
+     .attr("x2", d => d.kind !== "passed" ? d.target.x : d.target.x - (d.target.x - d.source.x) * (r(d.target) + 2) / (Math.hypot(d.target.x - d.source.x, d.target.y - d.source.y) || 1))
+     .attr("y2", d => d.kind !== "passed" ? d.target.y : d.target.y - (d.target.y - d.source.y) * (r(d.target) + 2) / (Math.hypot(d.target.x - d.source.x, d.target.y - d.source.y) || 1));
     N.attr("cx", d => d.x).attr("cy", d => d.y); T.attr("x", d => d.x).attr("y", d => d.y);
   });
   const rng = document.getElementById("nettime"), lab = document.getElementById("netwhen"), btn = document.getElementById("netplay");
@@ -1217,12 +1238,18 @@ async function loadSpread(sid) {
   };
   rng.oninput = () => show(+rng.value);
   let timer = null;
-  btn.onclick = () => {
-    if (timer) { clearInterval(timer); timer = null; btn.textContent = "▶ PLAY"; return; }
-    let v = 0; rng.value = 0; btn.textContent = "■ STOP";
-    timer = setInterval(() => { v += 8; rng.value = v; show(v); if (v >= 1000) { clearInterval(timer); timer = null; btn.textContent = "▶ PLAY"; } }, 60);
+  // it spreads by itself when the panel comes into view; ↻ shows it again, the slider scrubs through time
+  const grow = () => {
+    clearInterval(timer); let v = 0; rng.value = 0; show(0);
+    timer = setInterval(() => { v += 10; rng.value = v; show(v); if (v >= 1000) { clearInterval(timer); timer = null; } }, 45);
   };
+  rng.addEventListener("pointerdown", () => { clearInterval(timer); timer = null; });
+  btn.onclick = grow;
   show(1000);
+  if ("IntersectionObserver" in window) {
+    const io = new IntersectionObserver(es => { if (es.some(e => e.isIntersecting)) { io.disconnect(); grow(); } }, { threshold: 0.3 });
+    io.observe(svg.node());
+  }
 }
 async function loadMeasures(sid) {
   let m; try { m = await (await fetch("/api/tipping/story/" + encodeURIComponent(sid))).json(); } catch (e) { return; }

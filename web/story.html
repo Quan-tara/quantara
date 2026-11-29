@@ -790,8 +790,8 @@ async function candidates() {
       : d.stories.length ? `<div class="list">${d.stories.map(c => `<div class="li"><a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title)}</a>
           <div class="m"><b class="mono">${(c.score ?? 0).toFixed(1)}</b><span>${c.outlets} outlet${c.outlets === 1 ? "" : "s"}</span>${sectorTag(c.sector)}${c.company ? `<span>🏢 ${esc(c.company)}</span>` : ""}${trendTag(c.trending)}${c.buzz != null ? `<span title="Bluesky posts in the last 24h">🦋 ${c.buzz}</span>` : ""}${c.views != null ? `<span title="YouTube views, videos from the last 3 days">▶ ${fmtViews(c.views)}</span>` : ""}<span style="color:var(--dim)">${esc(c.why_not)}</span></div></div>`).join("")}</div>`
       : `<div class="empty">Nothing found in the latest reading.</div>`}
-    <div id="rising"></div><div id="narr"></div><div id="attn"></div>`;
-  risingPanel(); narrPanel(); attnPanel();
+    <div id="rising"></div><div id="narr"></div><div id="attn"></div><div id="miss"></div>`;
+  risingPanel(); narrPanel(); attnPanel(); missPanel();
 }
 async function risingPanel() {
   const el = document.getElementById("rising"); if (!el) return;
@@ -840,6 +840,21 @@ async function attnPanel() {
     ${block("😂 Laughed at", d.ridicule || [], i => "score " + (i.size || 0).toFixed(1), "No brand being roasted in the news right now.")}
     ${block("🆕 New brands on the list", d.new_brands || [], i => "", "None yet — a name becomes a brand once it shows up in 2 separate stories.")}
     ${watch.length ? `<div class="note">Watching: ${watch.slice(0, 8).map(w => `${esc(w.name)} (${w.hits})`).join(" · ")}</div>` : ""}`;
+}
+async function missPanel() {
+  const el = document.getElementById("miss"); if (!el) return;
+  let d; try { d = await (await fetch("/api/reality/misses")).json(); } catch (e) { return; }
+  const k = d.by_kind || {}, pct = x => x == null ? "–" : Math.round(x * 100) + "%";
+  const lbl = { attention: "Attention spikes (Wikipedia)", price: "Share falls (beyond the market)" };
+  const tag = { ahead: `<b style="color:var(--green)">seen ahead</b>`, same: `<b style="color:var(--amber)">seen, not early</b>`, missed: `<b style="color:var(--red)">missed</b>` };
+  const evs = (d.events || []).filter(e => e.seen !== "ahead").slice(0, 12);
+  el.innerHTML = `<div class="msec"><div class="msec-h"><span>5 · What we missed</span><span class="tag">test · last ${d.days} days</span></div>
+      <div class="msec-d">Checked backwards from real damage: for every brand with a sudden attention spike or a share fall beyond the market, did we have a story about it before? Every miss shows a gap (a word, a brand, a source). Pageviews also jump for good news and shares for earnings — the headlines show which it was. Recorded only.</div></div>
+    ${Object.keys(k).length ? `<div class="list">${Object.entries(k).map(([kind, v]) => `<div class="li"><span>${esc(lbl[kind] || kind)}</span>
+      <div class="m"><span>${v.shocks} shocks</span><span>seen ahead ${pct(v.ahead_rate)}</span><b style="color:var(--red)">missed ${pct(v.miss_rate)}</b></div></div>`).join("")}</div>`
+      : `<div class="note">No shocks checked yet — the check runs once a day.</div>`}
+    ${evs.length ? `<div class="msub">Not seen early</div><div class="list">${evs.map(e => `<div class="li"><span><b>${esc(e.brand)}</b> · ${esc(e.day)} · ${e.kind === "price" ? e.size + "% vs market" : e.size + "× normal views"} · ${tag[e.seen] || ""}</span>
+      <div class="m">${e.our_title ? `<span>ours: ${esc(e.our_title.slice(0, 90))}</span>` : ""}${(e.headlines || []).slice(0, 2).map(h => `<a href="${esc(h.url || "#")}" target="_blank" rel="noopener">${esc((h.title || "").slice(0, 90))}</a>`).join("")}</div></div>`).join("")}</div>` : ""}`;
 }
 async function myStories() {
   const el = $("#mine"); if (!el) return;

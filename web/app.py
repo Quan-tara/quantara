@@ -1529,6 +1529,17 @@ def api_beliefs_report():
         session.close()
 
 
+@app.get("/api/reality/misses")
+def api_reality_misses(days: int = 60):
+    """Real-world shocks (attention, share falls) and whether we had a story about the brand before them. Recorded only."""
+    from engine.miss_audit import report
+    session = SessionLocal()
+    try:
+        return report(session, days=max(7, min(int(days), 120)))
+    finally:
+        session.close()
+
+
 @app.get("/api/beliefs/cross")
 def api_beliefs_cross():
     """Cross-excitation: does one narrative's rise come before another's? Needs weeks of data. Recorded only."""

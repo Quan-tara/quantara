@@ -36,7 +36,7 @@ BATCH = 20
 DAILY_CALLS = 40
 MAX_CALLS_PER_RUN = 3
 LIVE_DAYS = 30
-PROMPT_V = 1
+PROMPT_V = 2          # bump when the prompt changes: everything read with an older prompt is read again (once)
 
 
 class Belief(Base):
@@ -141,13 +141,36 @@ def _backfill_rows(session, now):
     return list(out.values())
 
 
+def _reset_if_old(session):
+    """Narratives read with an older prompt are dropped once, so the whole history is read again with the current
+    prompt (recorded-only data in its own tables — nothing else depends on it)."""
+    if session.query(BeliefLink.id).filter((BeliefLink.v.is_(None)) | (BeliefLink.v < PROMPT_V)).first():
+        n = session.query(BeliefLink).delete()
+        session.query(Belief).delete()
+        session.commit()
+        print(f"💭 narratives: {n} readings from an older prompt dropped — reading again")
+
+
+def _listed_rows(session):
+    """Stories on the board that are not in the index rows (Bluesky-origin, everyday) — so every listed story is read."""
+    from db.models import Narrative
+    return [{"sid": sid, "title": t, "weighted": 1.0, "company": None, "ts": lt}
+            for sid, t, lt in session.query(Narrative.sid, Narrative.title, Narrative.listed_at)
+            .filter(Narrative.status == "LISTED").all() if t]
+
+
 def record(session, rows, now=None, ask=None):
     """Called each index reading with the counting story rows ({sid, title, weighted, company}).
     Reads the stories not read yet; returns how many were read."""
     if not enabled():
         return 0
     now = now or time.time()
+    _reset_if_old(session)
     rows = [r for r in rows or [] if r.get("sid") and r.get("title") and (r.get("weighted") or 0) > 0]
+    try:
+        rows = rows + _listed_rows(session)
+    except Exception as e:
+        print(f"⚠️ beliefs listed: {e}")
     if not session.query(BeliefLink.id).first():
         try:
             rows = rows + _backfill_rows(session, now)           # first run: two weeks of history

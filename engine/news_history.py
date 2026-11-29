@@ -33,7 +33,9 @@ from sqlalchemy import Column, Float, Integer, String, Text
 
 from db.database import Base
 
-YEARS = (2023, 2024, 2025)
+YEARS = (0,)                      # 0 = the rolling window GDELT's free search covers (about the last 3 months);
+WINDOW_D = 85                     # GDELT DOC 2.0 only searches ~3 months back, so 2023–2025 came back empty (29 Nov 2026).
+                                  # Older years need another archive (Media Cloud, engine/news_history docstring).
 START_MIN = 5
 START_X = 3.0
 COOLDOWN_D = 30
@@ -92,11 +94,20 @@ def _gdelt(params, tries=4):
             continue
         if r.status_code != 200:
             raise RuntimeError(f"gdelt HTTP {r.status_code}")
+        txt = r.text.strip()
+        if not txt or txt == "{}":
+            return {}                          # nothing found
         try:
             return r.json()
         except Exception:
-            return {}                          # GDELT answers non-JSON when there is nothing (or the query is odd)
+            # GDELT explains a bad query in plain text — an error, never "nothing found" (29 Nov 2026)
+            raise RuntimeError("gdelt said: " + txt[:150].replace("\n", " "))
     raise RuntimeError("gdelt HTTP 429 (rate limit)")
+
+
+def _window(now=None):
+    end = datetime.fromtimestamp(now or time.time(), timezone.utc).date() - timedelta(days=1)
+    return end - timedelta(days=WINDOW_D), end
 
 
 # brand names that are also ordinary words: search a phrase that only means the company
@@ -123,9 +134,10 @@ def _query(key):
 
 
 def fetch_series(key, year, get=_gdelt):
-    """{day: trouble articles} for one brand and year."""
+    """{day: trouble articles} for one brand over the window (year 0 = the rolling window GDELT covers)."""
+    a, b = _window() if year == 0 else (date(year, 1, 1), date(year, 12, 31))
     data = get({"query": _query(key), "mode": "timelinevolraw", "format": "json",
-                "startdatetime": f"{year}0101000000", "enddatetime": f"{year}1231235959"})
+                "startdatetime": a.strftime("%Y%m%d000000"), "enddatetime": b.strftime("%Y%m%d235959")})
     per = {}
     for p in ((data.get("timeline") or [{}])[0].get("data") or []):
         d = datetime.strptime(p["date"][:8], "%Y%m%d").date().isoformat()
@@ -178,7 +190,8 @@ def outcomes(key, day, cache):
     wiki, tic = R.BRANDS[key]
     if ("v", key) not in cache:
         try:
-            cache[("v", key)] = R._pageviews(wiki, date(min(YEARS) - 1, 10, 1), date(max(YEARS), 12, 31))
+            a, b = _window()
+            cache[("v", key)] = R._pageviews(wiki, a - timedelta(days=60), b)
         except Exception:
             cache[("v", key)] = {}
     views = cache[("v", key)]
@@ -189,13 +202,13 @@ def outcomes(key, day, cache):
     if tic:
         if ("p", tic) not in cache:
             try:
-                n = (date.today() - date(min(YEARS) - 1, 6, 1)).days
+                n = (date.today() - _window()[0]).days + 220
                 cache[("p", tic)] = R._closes(tic, n)
             except Exception:
                 cache[("p", tic)] = {}
         if ("p", R.BENCH) not in cache:
             try:
-                cache[("p", R.BENCH)] = R._closes(R.BENCH, (date.today() - date(min(YEARS) - 1, 6, 1)).days)
+                cache[("p", R.BENCH)] = R._closes(R.BENCH, (date.today() - _window()[0]).days + 220)
             except Exception:
                 cache[("p", R.BENCH)] = {}
         closes, bench = cache[("p", tic)], cache[("p", R.BENCH)]
@@ -213,7 +226,10 @@ def _work(get=_gdelt, sleep=time.sleep, now=None):
     session = SessionLocal()
     cache = {}
     try:
-        have = {(b, y) for b, y in session.query(HistSeries.brand, HistSeries.year).filter(HistSeries.status != "ERROR").all()}
+        session.query(HistSeries).filter(~HistSeries.year.in_(YEARS)).delete(synchronize_session=False)   # old empty years
+        session.commit()
+        have = {(b, y) for b, y, t in session.query(HistSeries.brand, HistSeries.year, HistSeries.ts)
+                .filter(HistSeries.status != "ERROR").all() if y != 0 or time.time() - t < 7 * 86400}
         keys = sorted(R.BRANDS, key=lambda k: (R.BRANDS[k][1] is None, k))       # brands with a share first
         for key in keys:
             for y in YEARS:
@@ -272,7 +288,8 @@ def _thread():
 def pending(session):
     """Is there still work (brand-years not fetched, episodes not measured)?"""
     from engine import reality as R
-    done = session.query(HistSeries).filter(HistSeries.status != "ERROR").count()
+    done = session.query(HistSeries).filter(HistSeries.status != "ERROR", HistSeries.year.in_(YEARS),
+                                            HistSeries.ts >= time.time() - 7 * 86400).count()
     if done < len(R.BRANDS) * len(YEARS):
         return True
     return session.query(HistEpisode.id).filter(HistEpisode.status == "NEW").first() is not None
@@ -317,11 +334,18 @@ def _mean(xs):
     return round(sum(xs) / len(xs), 2) if xs else None
 
 
+def _brands_total():
+    from engine import reality as R
+    return len(R.BRANDS)
+
+
 def results(session):
     from engine.reality import wilson
     from engine.tipping import CANDIDATES, GROWTHS
     eps = session.query(HistEpisode).filter(HistEpisode.status == "OK").all()
-    series_done = session.query(HistSeries).filter(HistSeries.status != "ERROR").count()
+    series_done = session.query(HistSeries).filter(HistSeries.status != "ERROR", HistSeries.year.in_(YEARS)).count()
+    errors = [e for (e,) in session.query(HistSeries.error).filter(HistSeries.status == "ERROR").limit(3).all()]
+    empty = session.query(HistSeries).filter(HistSeries.status == "EMPTY", HistSeries.year.in_(YEARS)).count()
     cases = []
     for e in eps:
         cum = json.loads(e.by_day or "[]")
@@ -353,7 +377,8 @@ def results(session):
         by_start[f"{lo}–{hi if hi < 10 ** 6 else '…'} outlets at the start"] = {
             "cases": len(cs), "doubled_and_beyond": k, "rate": round(k / len(cs), 3) if cs else None}
     beyond = [c for c in cases if c["beyond"]]
-    return {"progress": progress(), "brand_years_done": series_done,
+    return {"progress": progress(), "brands_done": series_done, "brands_total": _brands_total(), "last_errors": errors, "brands_with_no_trouble_news": empty,
+            "window": [d.isoformat() for d in _window()],
             "episodes": len(eps), "cases": len(cases),
             "beyond_news_share": round(len(beyond) / len(cases), 3) if cases else None,
             "tip_definitions": defs, "by_start_outlets": by_start, "live_rule_units": live,

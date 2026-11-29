@@ -63,11 +63,11 @@ def status(session, now=None):
         from engine.news_history import results as nh, progress as nhp
         h = nh(session)
         p = nhp()
-        out.append(_row("Tip rule (3 years of history)", "Same question on past stories: how often do they tip, and do tipped ones hurt the share?",
+        out.append(_row("Tip rule (news history)", "Same question on past stories: how often do they tip, and do tipped ones hurt the share?",
                         h.get("cases") or 0, NEEDED, None, now,
                         ("running: " + p["msg"]) if p["running"] else "starts by itself at the next collector run"))
     except Exception as e:
-        out.append(_row("Tip rule (3 years of history)", "", 0, NEEDED, None, now, f"error: {e}"[:200]))
+        out.append(_row("Tip rule (news history)", "", 0, NEEDED, None, now, f"error: {e}"[:200]))
     # 3) recorded-only layers
     try:
         from engine.transitions import report as tr

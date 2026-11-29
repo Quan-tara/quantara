@@ -732,4 +732,4 @@ from engine.transitions import StoryTransition  # noqa: E402,F401
 # what kind of story it is — Shiller, measured (engine/storydna.py)
 from engine.storydna import StoryLabel  # noqa: E402,F401
 # narratives as beliefs across brands — Shiller, phase A (engine/beliefs.py)
-from engine.beliefs import Belief, BeliefLink  # noqa: E402,F401
+from engine.beliefs import Belief, BeliefLink, BeliefTick  # noqa: E402,F401

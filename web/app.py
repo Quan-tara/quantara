@@ -1530,6 +1530,17 @@ def api_beliefs_report():
         session.close()
 
 
+@app.get("/api/test/status")
+def api_test_status():
+    """Every test: cases now, cases needed, pace, and the date it will have enough at that pace."""
+    from engine.test_status import status
+    session = SessionLocal()
+    try:
+        return status(session)
+    finally:
+        session.close()
+
+
 @app.get("/api/reality/misses")
 def api_reality_misses(days: int = 60):
     """Real-world shocks (attention, share falls) and whether we had a story about the brand before them. Recorded only."""

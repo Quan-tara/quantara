@@ -733,3 +733,4 @@ from engine.transitions import StoryTransition  # noqa: E402,F401
 from engine.storydna import StoryLabel  # noqa: E402,F401
 # narratives as beliefs across brands — Shiller, phase A (engine/beliefs.py)
 from engine.beliefs import Belief, BeliefLink, BeliefTick  # noqa: E402,F401
+from engine.narrative_life import BeliefTerms, BeliefSearch  # noqa: E402,F401

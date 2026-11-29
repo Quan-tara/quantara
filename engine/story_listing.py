@@ -535,6 +535,12 @@ def update_listings(stories, session, now=None, arena="food"):
         except Exception as e:
             session.rollback()
             print(f"⚠️ timeline error: {e}")
+        try:                                      # 29 Nov 2026: what kind of story it is (Shiller, recorded only)
+            from engine.storydna import label_run
+            label_run(session, listed_now, now)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ story make-up error: {e}")
 
     session.commit()
 

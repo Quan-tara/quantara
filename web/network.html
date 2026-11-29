@@ -297,7 +297,9 @@ async function loadBeliefs() {
       <span style="color:var(--muted)">${esc(n.claim)}</span>${n.action ? `<br><span class="mono">→ ${esc(n.action)}</span>` : ""}<br>
       <span class="mono">${n.stories} stor${n.stories === 1 ? "y" : "ies"} · ${n.brand_count} brand${n.brand_count === 1 ? "" : "s"}${n.brands.length ? ": " + esc(n.brands.slice(0, 5).join(", ")) : ""}</span>
       ${n.epidemic ? `<br><span class="mono">${epiLine(n.epidemic)}</span>` : ""}
-      ${(n.exposed || []).length ? `<br><span class="mono" style="color:var(--amber)">exposed next: ${esc(n.exposed.slice(0, 4).join(", "))}</span>` : ""}</div>`).join("")
+      ${(n.exposed || []).length ? `<br><span class="mono" style="color:var(--amber)">exposed next: ${esc(n.exposed.slice(0, 4).join(", "))}</span>` : ""}
+      ${n.life && n.life.behaviour && n.life.behaviour.top ? `<br><span class="mono"${n.life.behaviour.acted ? ' style="color:var(--red)"' : ""}>acting: “${esc(n.life.behaviour.top.phrase)}” ${n.life.behaviour.top.ratio}× normal</span>` : ""}
+      ${n.life && n.life.history && n.life.history.peak ? `<br><span class="mono">since ${esc(n.life.history.first_year || "2004")} · peak ${esc(n.life.history.peak.slice(0, 4))} · now ${n.life.history.now_pct}% of it</span>` : ""}</div>`).join("")
     : `<div class="empty">${d && d.on === false ? "Switched off." : "No narratives read yet — they appear within the hour after deploy."}</div>`;
 }
 

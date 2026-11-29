@@ -1529,6 +1529,17 @@ def api_beliefs_report():
         session.close()
 
 
+@app.get("/api/beliefs/cross")
+def api_beliefs_cross():
+    """Cross-excitation: does one narrative's rise come before another's? Needs weeks of data. Recorded only."""
+    from engine.narrative_life import cross
+    session = SessionLocal()
+    try:
+        return cross(session)
+    finally:
+        session.close()
+
+
 @app.get("/api/beliefs/story/{sid}")
 def api_beliefs_story(sid: str):
     """The narrative a story carries, with how far that narrative has spread."""

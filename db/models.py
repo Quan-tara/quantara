@@ -728,3 +728,6 @@ class StoryBridges(Base):
 
 # tipping, the scientific version (engine/transitions.py) — its table is created with the others
 from engine.transitions import StoryTransition  # noqa: E402,F401
+
+# what kind of story it is — Shiller, measured (engine/storydna.py)
+from engine.storydna import StoryLabel  # noqa: E402,F401

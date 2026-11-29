@@ -102,7 +102,7 @@ def _ai(claim, texts, ask):
     return out
 
 
-def run(session=None, now=None, ask=None, search=None):
+def run(session=None, now=None, ask=None, search=None, lookup=None):
     """Called from the collector. Reads up to MAX_PER_RUN narratives whose last reading is older than READ_EVERY_H."""
     from engine import beliefs as B
     if not B.enabled():
@@ -139,6 +139,11 @@ def run(session=None, now=None, ask=None, search=None):
                 print(f"⚠️ emotion {b.name}: {e}")
                 continue
             texts = [t for t in (res.get("texts") or []) if t]
+            try:                                     # who posted: reach and celebrities (engine/celebrity)
+                from engine.celebrity import record_narrative
+                record_narrative(session, b.id, res, now, lookup=lookup)
+            except Exception as e:
+                print(f"⚠️ celebrity {b.name}: {e}")
             w = word_shares(texts)
             a = None
             if len(texts) >= MIN_POSTS and _budget(now) > 0:
@@ -153,6 +158,12 @@ def run(session=None, now=None, ask=None, search=None):
                                     example=json.dumps({"text": (a or {}).get("strongest")}) if a and a.get("strongest") else None))
             session.commit()
             done += 1
+        try:                                         # famous people named in the headlines (once a day)
+            from engine.celebrity import headlines
+            headlines(session, now, ask)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ celebrity headlines: {e}")
         if done:
             print(f"😠 emotion: {done} narrative{'s' if done != 1 else ''} read")
         return done

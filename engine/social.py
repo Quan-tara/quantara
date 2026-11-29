@@ -95,6 +95,9 @@ def search(query, hours=24, must=None):
     return {"posts": len(posts), "likes": likes, "reposts": reposts, "replies": replies, "sample": sample,
             "brand_total": brand_total,
             "texts": [((p.get("record") or {}).get("text") or "")[:300] for p in posts],
+            "handles": [((p.get("author") or {}).get("handle") or "") for p in posts],          # who posted (celebrity check)
+            "engagement": [(p.get("likeCount") or 0) + 2 * ((p.get("repostCount") or 0) + (p.get("quoteCount") or 0))
+                           for p in posts],
             "top_post": sample[0] if sample else None}
 
 
@@ -211,4 +214,18 @@ def buzz_for(session, sid, moderator=False, hours=48):
                          "replies": latest.replies}
         if moderator and latest.sample:
             out["latest"]["sample"] = json.loads(latest.sample)
+    return out
+
+
+def profiles(handles):
+    """{handle: {"followers": n, "name": display name}} for up to 25 handles at a time (app.bsky.actor.getProfiles)."""
+    out = {}
+    hs = [h for h in dict.fromkeys(handles) if h]
+    for i in range(0, len(hs), 25):
+        r = requests.get(f"{PDS}/app.bsky.actor.getProfiles", params=[("actors", h) for h in hs[i:i + 25]], timeout=20,
+                         headers={"Authorization": f"Bearer {_login()}"})
+        if r.status_code != 200:
+            raise RuntimeError(f"profiles HTTP {r.status_code}")
+        for pr in r.json().get("profiles", []):
+            out[pr.get("handle")] = {"followers": pr.get("followersCount") or 0, "name": pr.get("displayName") or pr.get("handle")}
     return out

@@ -1507,6 +1507,60 @@ def api_spot_undo(card_sid: str, user_id: str):
         session.close()
 
 
+@app.get("/api/beliefs")
+def api_beliefs(days: float = 14.0):
+    """Narratives as beliefs across brands (Shiller): claim, implied action, carrying stories and brands. Recorded only."""
+    from engine.beliefs import board
+    session = SessionLocal()
+    try:
+        return board(session, days=max(1.0, min(float(days), 60.0)))
+    finally:
+        session.close()
+
+
+@app.get("/api/beliefs/story/{sid}")
+def api_beliefs_story(sid: str):
+    """The narrative a story carries, with how far that narrative has spread."""
+    from engine.beliefs import for_story
+    session = SessionLocal()
+    try:
+        return for_story(session, sid[:16])
+    finally:
+        session.close()
+
+
+@app.post("/api/moderation/beliefs/merge")
+def api_beliefs_merge(user_id: str, from_id: int, into_id: int):
+    """Moderators: two narratives are the same belief — from_id joins into_id."""
+    from engine.story_comments import is_moderator
+    if not is_moderator(parse_user_id(user_id)):
+        raise HTTPException(status_code=403, detail="Moderators only")
+    from engine.beliefs import merge
+    session = SessionLocal()
+    try:
+        return merge(session, from_id, into_id)
+    except (LookupError, ValueError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        session.close()
+
+
+@app.post("/api/moderation/beliefs/detach/{sid}")
+def api_beliefs_detach(sid: str, user_id: str):
+    """Moderators: this story does not carry its narrative."""
+    from engine.story_comments import is_moderator
+    if not is_moderator(parse_user_id(user_id)):
+        raise HTTPException(status_code=403, detail="Moderators only")
+    from engine.beliefs import detach
+    session = SessionLocal()
+    try:
+        return detach(session, sid)
+    except LookupError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        session.close()
+
+
 @app.get("/api/network/story/{sid}")
 def api_network_story(sid: str):
     """How a story spread: outlets (originals and reprints) and the Bluesky accounts posting about it."""

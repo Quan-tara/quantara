@@ -69,6 +69,9 @@ h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: v
   <div class="panel">
     <h2>Right now</h2>
     <div id="now"><div class="empty">Loading…</div></div>
+    <h2 style="margin-top:18px">Narratives</h2>
+    <div class="lead" style="font-size:13px">The beliefs the stories carry — one narrative, many brands. Shiller: the narrative spreads, the stories carry it.</div>
+    <div id="beliefs"><div class="empty">Loading…</div></div>
     <h2 style="margin-top:18px">Spillover</h2>
     <div class="lead" style="font-size:13px">A brand that joins a theme while another brand is already in it — trouble travelling across the industry.</div>
     <div id="spill"><div class="empty">Loading…</div></div>
@@ -79,7 +82,7 @@ h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: v
 <script>
 const COLORS = { safety: "#ff3d5a", greedflation: "#ffb300", workers: "#00e676", ingredients: "#b388ff", fees: "#4dd0e1",
                  culture: "#ff7ab6", automation: "#00c8f0" };
-const DARK = "#1a2236", BRAND = "#f8faff", OTHER = "#7a95b8";
+const DARK = "#1a2236", BRAND = "#f8faff", BELIEF = "#c9b6ff", OTHER = "#7a95b8";
 const POLL_MS = 120000;               // the theme world is re-measured hourly; the server caches 10 min
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const when = t => new Date(t * 1000).toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
@@ -98,7 +101,7 @@ let LINKS = [];
 const sim = d3.forceSimulation().alphaDecay(0.03).velocityDecay(0.4).alphaTarget(0.012)   // never fully still: it breathes
   .force("link", d3.forceLink().id(d => d.id).distance(l => l.kind === "theme" ? 85 : l.kind === "co" ? 70 : 38)
                                                 .strength(l => l.kind === "theme" ? 0.3 : 0.55))
-  .force("charge", d3.forceManyBody().strength(d => d.kind === "theme" ? -520 : d.kind === "brand" ? -170 : -45))
+  .force("charge", d3.forceManyBody().strength(d => d.kind === "theme" ? -520 : d.kind === "brand" || d.kind === "belief" ? -170 : -45))
   .force("x", d3.forceX(d => d.hx ?? W() / 2).strength(d => d.kind === "theme" ? 0.12 : 0.02))
   .force("y", d3.forceY(d => d.hy ?? H / 2).strength(d => d.kind === "theme" ? 0.12 : 0.03))
   .force("collide", d3.forceCollide(d => (d.r || 6) + 4));
@@ -106,6 +109,7 @@ const sim = d3.forceSimulation().alphaDecay(0.03).velocityDecay(0.4).alphaTarget
 function baseColor(n) {
   if (n.kind === "theme") return COLORS[themeKey(n.id)] || OTHER;
   if (n.kind === "brand") return BRAND;
+  if (n.kind === "belief") return BELIEF;
   return COLORS[n.theme] || OTHER;
 }
 // more weight → bigger and stronger colour (from almost background to the full theme colour)
@@ -142,11 +146,12 @@ function frameState(i) {
       n.t = n.w / sRef; n.r = n.on ? 4 + Math.min(14, Math.sqrt(n.w) * 1.7) : 3;
     }
   });
+  // brands and narratives (beliefs) weigh what the stories carrying them weigh right now
   const brandW = {};
-  LINKS.forEach(l => { if (l.kind === "brand") (brandW[l.d.id] = brandW[l.d.id] || []).push(l.s); });
+  LINKS.forEach(l => { if (l.kind === "brand" || l.kind === "belief") (brandW[l.d.id] = brandW[l.d.id] || []).push(l.s); });
   const bmax = Math.max(1, ...Object.values(brandW).map(a => a.reduce((s, x) => s + (x.on ? x.w : 0), 0)));
   NODES.forEach(b => {
-    if (b.kind !== "brand") return;
+    if (b.kind !== "brand" && b.kind !== "belief") return;
     const mine = brandW[b.id] || [];
     b.w = mine.reduce((s, x) => s + (x.on ? x.w : 0), 0); b.pw = mine.reduce((s, x) => s + (x.pw || 0), 0);
     b.on = b.w > 0; b.past = !b.on && mine.some(x => x.past); b.t = b.w / bmax; b.r = 6 + Math.min(18, Math.sqrt(b.w) * 2);
@@ -173,7 +178,7 @@ function render(i, dur) {
   const lw = l => { const a = l.s, b = l.d, t = Math.max(a.on ? a.t : 0, b.kind === "theme" ? 0 : b.on ? b.t : 0);
                     return l.kind === "co" ? 2 : 1.2 + 3 * clamp(t); };
   const lo = l => (l.s.on && (l.d.on || l.d.kind === "theme")) ? (l.kind === "co" ? 0.85 : 0.45 + 0.45 * clamp(l.s.t)) : 0.08;
-  const lc = l => l.kind === "theme" ? baseColor(l.d) : l.kind === "co" ? BRAND : "#a9bad3";
+  const lc = l => l.kind === "theme" ? baseColor(l.d) : l.kind === "co" ? BRAND : l.kind === "belief" ? BELIEF : "#a9bad3";
   gL.selectAll("line").data(links, l => l.key).join(
       e => e.append("line").attr("opacity", 0).attr("stroke-linecap", "round"),
       u => u, x => x.transition().duration(dur).attr("opacity", 0).remove())
@@ -193,13 +198,14 @@ function render(i, dur) {
   G.select(".main").transition().duration(dur).attr("r", d => d.r).attr("fill", fill)
     .attr("opacity", d => d.kind === "theme" ? 0.55 + 0.45 * clamp(d.t) : d.on ? 1 : 0.35);
 
-  const lab = vis.filter(n => n.kind === "theme" || (n.kind === "brand" && (n.on || n.past)));
+  const lab = vis.filter(n => n.kind === "theme" || ((n.kind === "brand" || n.kind === "belief") && (n.on || n.past)));
   gT.selectAll("text").data(lab, d => d.id).join(
       e => e.append("text").attr("text-anchor", "middle").attr("opacity", 0).style("pointer-events", "none")
             .attr("paint-order", "stroke").attr("stroke", "var(--bg)").attr("stroke-width", 3),
       u => u, x => x.remove())
-    .text(d => d.label).attr("font-size", d => d.kind === "theme" ? 13 : 11).attr("font-weight", d => d.kind === "theme" ? 700 : 500)
-    .attr("fill", d => d.kind === "theme" ? baseColor(d) : "var(--text)")
+    .text(d => d.kind === "belief" ? "“" + d.label + "”" : d.label).attr("font-size", d => d.kind === "theme" ? 13 : 11)
+    .attr("font-weight", d => d.kind === "theme" ? 700 : 500).attr("font-style", d => d.kind === "belief" ? "italic" : null)
+    .attr("fill", d => d.kind === "theme" ? baseColor(d) : d.kind === "belief" ? BELIEF : "var(--text)")
     .transition().duration(dur).attr("opacity", d => d.kind === "theme" ? 0.5 + 0.5 * clamp(d.t) : d.on ? 1 : 0.3);
 
   document.getElementById("when").textContent = "reading of " + when(f.ts);
@@ -210,6 +216,7 @@ function hover(ev, d) {
   tip.style.display = "block"; tip.style.left = ev.clientX + 12 + "px"; tip.style.top = ev.clientY + 12 + "px";
   const trend = d.on ? (d.isNew ? " · new" : d.w > d.pw * 1.15 + 0.05 ? " · growing" : d.w < d.pw * 0.85 ? " · fading" : "") : " · no longer counts";
   tip.innerHTML = d.kind === "story" ? `<b>${esc(d.brand || "")}</b><br>${esc(d.label)}<br><span style="color:var(--muted)">weight ${(d.w || 0).toFixed(1)}${trend}</span>`
+    : d.kind === "belief" ? `<b>Narrative: “${esc(d.label)}”</b><br>carried by ${d.stories} stor${d.stories === 1 ? "y" : "ies"} here — across brands<span style="color:var(--muted)">${trend}</span>`
     : d.kind === "brand" ? `<b>${esc(d.label)}</b><br>${d.stories} stor${d.stories === 1 ? "y" : "ies"} in this period<span style="color:var(--muted)">${trend}</span>`
     : `<b>${esc(d.label)}</b><br>strength ${(d.w || 0).toFixed(1)}<span style="color:var(--muted)">${trend}</span>`;
 }
@@ -254,7 +261,7 @@ async function start(days) {
     document.getElementById("spill").innerHTML = document.getElementById("now").innerHTML = `<div class="empty">Nothing yet.</div>`;
     return;
   }
-  setup(data); legend(); spill();
+  setup(data); legend(); spill(); loadBeliefs();
   // the last day grows in on its own when the page opens, then the picture follows new readings live
   cur = Math.max(0, data.frames.length - 25) - 1;
   stepTo(data.frames.length - 1, 220);
@@ -267,13 +274,24 @@ async function start(days) {
     setup(nd);
     NODES.forEach((n, id) => { const p = pos.get(id); if (p) Object.assign(n, p); });
     cur = nd.frames.length - 1 - fresh.length;
-    spill(); stepTo(nd.frames.length - 1, 900);
+    spill(); loadBeliefs(); stepTo(nd.frames.length - 1, 900);
   }, POLL_MS);
 }
 
 function legend() {
   document.getElementById("legend").innerHTML = [...NODES.values()].filter(n => n.kind === "theme").map(t => `<span><i style="background:${baseColor(t)}"></i>${esc(t.label)}</span>`).join("")
-    + `<span><i style="background:${BRAND}"></i>brand</span><span>small dots = stories · bigger & brighter = more weight · dashed line = brands named in the same headline</span>`;
+    + `<span><i style="background:${BRAND}"></i>brand</span><span><i style="background:${BELIEF}"></i>narrative — the belief stories carry, across brands</span><span>small dots = stories · bigger & brighter = more weight · dashed line = brands named in the same headline</span>`;
+}
+
+async function loadBeliefs() {
+  let d; try { d = await (await fetch("/api/beliefs?days=14")).json(); } catch (e) { d = null; }
+  const el = document.getElementById("beliefs");
+  const list = ((d || {}).narratives || []).filter(n => n.stories >= 1).slice(0, 6);
+  const tr = { growing: `<span class="badge b-up">▲ growing</span>`, new: `<span class="badge b-new">NEW</span>`, fading: `<span class="mono"> fading</span>`, steady: "" };
+  el.innerHTML = list.length ? list.map(n => `<div class="item"><b style="color:${BELIEF}">“${esc(n.name)}”</b>${tr[n.trend] || ""}<br>
+      <span style="color:var(--muted)">${esc(n.claim)}</span>${n.action ? `<br><span class="mono">→ ${esc(n.action)}</span>` : ""}<br>
+      <span class="mono">${n.stories} stor${n.stories === 1 ? "y" : "ies"} · ${n.brand_count} brand${n.brand_count === 1 ? "" : "s"}${n.brands.length ? ": " + esc(n.brands.slice(0, 5).join(", ")) : ""}</span></div>`).join("")
+    : `<div class="empty">${d && d.on === false ? "Switched off." : "No narratives read yet — they appear within the hour after deploy."}</div>`;
 }
 
 function spill() {

@@ -229,8 +229,13 @@ def for_belief(session, bid_ids):
             res = json.loads(r[1])
             if kind == "action":
                 from engine.behaviour import judge
-                top = max(((k, v) for k, v in (res.get("terms") or {}).items() if v.get("ratio") is not None),
-                          key=lambda kv: kv[1]["ratio"], default=None)
+                from engine.behaviour import judge as _j
+                tv = [(k, v) for k, v in (res.get("terms") or {}).items() if v.get("ratio") is not None]
+                # the phrase that shows people acting; else the strongest phrase people really searched before
+                # (a barely-searched phrase reads as "99×" from one search, so it only leads when it passes the strict rule)
+                acting = [kv for kv in tv if _j({"terms": {kv[0]: kv[1]}})]
+                usual = [kv for kv in tv if not kv[1].get("rare")]
+                top = max(acting or usual or tv, key=lambda kv: kv[1]["ratio"], default=None)
                 out["behaviour"] = {"ts": r[0], "acted": judge(res), "terms": res.get("terms"),
                                     "top": {"phrase": top[0], **top[1]} if top else None}
             else:

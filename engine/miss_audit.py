@@ -36,8 +36,7 @@ PRICE_DROP = 5.0
 PRICE_DAYS = 3
 SEEN_BEFORE_D = 7
 MERGE_D = 7
-NEWS_FOR_D = 10            # look up headlines for misses in the last N days (Google News only goes back a little)
-NEWS_PER_RUN = 6
+NEWS_PER_RUN = 6           # Google News look-ups per daily run (gentle; older misses get theirs on later days)
 
 
 class MissEvent(Base):
@@ -52,6 +51,7 @@ class MissEvent(Base):
     lead_days = Column(Float, nullable=True)                # how many days before the shock our first story was
     our_title = Column(String(240), nullable=True)
     headlines = Column(Text, nullable=True)                 # JSON: what the news said (for misses)
+    why       = Column(String(12), nullable=True)           # misses, read by AI: reputation | business | good | unclear
     ts        = Column(Float, nullable=False)
 
 
@@ -145,19 +145,63 @@ def seen(mentions, key, day):
     return ("ahead" if lead >= 1 else "same"), lead, (title or "")[:240]
 
 
-def _headlines(name):
-    """Top Google News headlines for the brand in the last week (to see what a miss was about)."""
+def _headlines(name, day):
+    """Top Google News headlines about the brand from 2 days before to 2 days after the shock."""
     import feedparser
     import requests
     from urllib.parse import quote
-    url = f"https://news.google.com/rss/search?q={quote(name)}+when:7d&hl=en-US&gl=US&ceid=US:en"
+    a, b = (day - timedelta(days=2)).isoformat(), (day + timedelta(days=3)).isoformat()
+    url = f"https://news.google.com/rss/search?q={quote(chr(34) + name + chr(34))}+after:{a}+before:{b}&hl=en-US&gl=US&ceid=US:en"
     r = requests.get(url, timeout=20, headers={"User-Agent": "Mozilla/5.0 (compatible; QuantaraBot/1.0)"})
     if r.status_code != 200:
         return []
     return [{"title": e.get("title", "")[:200], "url": e.get("link")} for e in feedparser.parse(r.content).entries[:4]]
 
 
-def run(session=None, now=None, force=False, news=None):
+_WHY = """For each brand below, a sudden spike of public attention (or a share fall) happened on the given day. From the
+headlines of those days, was it about the brand's REPUTATION (a scandal, boycott, outrage, safety problem, lawsuit, bad
+treatment of customers or workers), plain BUSINESS news (earnings, deals, takeovers, executives, stock analysts,
+expansion), GOOD news (a launch, a promotion, an ad, an award) or UNCLEAR?
+{items}
+Answer JSON only: {{"why": {{"<n>": "reputation|business|good|unclear"}}}}"""
+
+
+def classify(session, now, ask=None):
+    """AI reads the headlines of misses that have them and no verdict yet (one call)."""
+    evs = session.query(MissEvent).filter(MissEvent.seen == "missed", MissEvent.why.is_(None),
+                                          MissEvent.headlines.isnot(None)).limit(20).all()
+    evs = [e for e in evs if json.loads(e.headlines or "[]")]
+    if not evs:
+        return 0
+    try:
+        from engine import beliefs as B
+        if B._budget(now) <= 0:
+            return 0
+        B._calls["n"] += 1
+    except Exception:
+        pass
+    if ask is None:
+        from engine.narratives import ask_json as ask
+    items = "\n".join(f'{i + 1}. {e.brand} on {e.day} ({e.kind}): ' + " | ".join(h["title"] for h in json.loads(e.headlines)[:4])
+                       for i, e in enumerate(evs))
+    try:
+        res = ask(_WHY.format(items=items), max_tokens=40 + 15 * len(evs))
+    except Exception:
+        res = None
+    n = 0
+    for k, v in ((res or {}).get("why") or {}).items():
+        try:
+            e = evs[int(k) - 1]
+        except Exception:
+            continue
+        v = str(v).lower().strip()
+        e.why = v if v in ("reputation", "business", "good", "unclear") else "unclear"
+        n += 1
+    session.commit()
+    return n
+
+
+def run(session=None, now=None, force=False, news=None, ask=None):
     """Once a day: find shocks in the last LOOKBACK_D days and check each against what we had read."""
     from engine import reality as R
     now = now or time.time()
@@ -192,17 +236,23 @@ def run(session=None, now=None, force=False, news=None):
                 if (key, day, kind) in have:
                     continue
                 s, lead, title = seen(mentions, key, _d(day))
-                ev = MissEvent(brand=key, day=day, kind=kind, size=size, seen=s, lead_days=lead, our_title=title, ts=now)
-                if s == "missed" and (date.fromtimestamp(now) - _d(day)).days <= NEWS_FOR_D and n_news < NEWS_PER_RUN:
-                    try:
-                        ev.headlines = json.dumps(news(wiki.replace("_", " ").split(" (")[0]))
-                        n_news += 1
-                    except Exception:
-                        pass
-                session.add(ev)
+                session.add(MissEvent(brand=key, day=day, kind=kind, size=size, seen=s, lead_days=lead, our_title=title, ts=now))
                 have.add((key, day, kind))
                 n_new += 1
         session.commit()
+        for ev in (session.query(MissEvent).filter(MissEvent.seen == "missed", MissEvent.headlines.is_(None))
+                   .order_by(MissEvent.day.desc()).limit(NEWS_PER_RUN).all()):      # what the news said, newest misses first
+            try:
+                ev.headlines = json.dumps(news(R.BRANDS[ev.brand][0].replace("_", " ").split(" (")[0], _d(ev.day)))
+            except Exception:
+                ev.headlines = "[]"
+            time.sleep(0 if news is not _headlines else 2)
+        session.commit()
+        try:
+            classify(session, now, ask)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ miss check reading: {e}")
         if n_new:
             print(f"🕳️ miss check: {n_new} new real-world shocks checked against what we had read")
         return n_new
@@ -212,22 +262,39 @@ def run(session=None, now=None, force=False, news=None):
 
 
 def report(session, days=LOOKBACK_D, now=None):
+    """Miss rate on REPUTATIONAL shocks under the current collection rules. A miss whose headlines are plain business
+    or good news is not a gap (a reputation index should ignore it); shocks before the current rules started are shown
+    apart, because the net was much smaller then."""
     now = now or time.time()
     since = (datetime.fromtimestamp(now, timezone.utc) - timedelta(days=days)).date().isoformat()
+    try:
+        from engine.attention import method_start
+        rules = datetime.fromtimestamp(method_start(session), timezone.utc).date().isoformat()
+    except Exception:
+        rules = since
     evs = session.query(MissEvent).filter(MissEvent.day >= since).order_by(MissEvent.day.desc()).all()
     by = {}
     for e in evs:
-        d = by.setdefault(e.kind, {"shocks": 0, "ahead": 0, "same": 0, "missed": 0})
+        period = "current" if e.day >= rules else "before"
+        d = by.setdefault(period, {}).setdefault(e.kind, {"shocks": 0, "ahead": 0, "same": 0, "missed": 0,
+                                                          "missed_reputation": 0, "missed_not_reputation": 0, "missed_unread": 0})
         d["shocks"] += 1
         d[e.seen or "missed"] += 1
-    for d in by.values():
-        d["miss_rate"] = round(d["missed"] / d["shocks"], 2) if d["shocks"] else None
-        d["ahead_rate"] = round(d["ahead"] / d["shocks"], 2) if d["shocks"] else None
+        if (e.seen or "missed") == "missed":
+            d["missed_reputation" if e.why in ("reputation", "unclear") else "missed_not_reputation" if e.why else "missed_unread"] += 1
+    for p in by.values():
+        for d in p.values():
+            counted = d["shocks"] - d["missed_not_reputation"]       # business / good-news shocks are not ours to catch
+            d["counted"] = counted
+            d["miss_rate"] = round((d["missed_reputation"] + d["missed_unread"]) / counted, 2) if counted else None
+            d["ahead_rate"] = round(d["ahead"] / counted, 2) if counted else None
     from engine.reality import BRANDS
-    return {"days": days, "by_kind": by, "events": [
+    return {"days": days, "rules_since": rules, "by_kind": by.get("current", {}), "before_rules": by.get("before", {}), "events": [
         {"brand": BRANDS.get(e.brand, (e.brand,))[0].replace("_", " ").split(" (")[0], "day": e.day, "kind": e.kind,
-         "size": e.size, "seen": e.seen, "lead_days": e.lead_days, "our_title": e.our_title,
+         "size": e.size, "seen": e.seen, "lead_days": e.lead_days, "our_title": e.our_title, "why": e.why,
+         "period": "current" if e.day >= rules else "before",
          "headlines": json.loads(e.headlines or "[]")} for e in evs[:60]],
         "note": "A shock = Wikipedia attention ≥ 3× normal, or the share falling ≥ 5% more than the market explains in "
-                "3 trading days. Pageviews also jump for good news and shares for earnings — a miss is a candidate gap; "
-                "its headlines show whether it was reputational. Recorded only."}
+                "3 trading days. Misses are read by AI from their headlines: business or good news is not counted as a miss "
+                "(a reputation index should ignore it). miss_rate = reputational (or unclear / not yet read) misses ÷ "
+                "counted shocks, under the current collection rules. Recorded only."}

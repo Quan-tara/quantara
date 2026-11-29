@@ -4,6 +4,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
 <style>
 :root {
   --bg: #0f1320; --s1: #151d2e; --s2: #1c2538; --s3: #232f47; --border: #2a3a55;
@@ -71,6 +72,15 @@ main { max-width: 1240px; margin: 0 auto; padding-top: 18px; display: grid; gap:
 .card.viral { border-left: 4px solid #a78bfa }
 .card.trouble { border-left: 4px solid var(--red) }
 .pill.vir { background: rgba(167, 139, 250, .16); color: #a78bfa; border: 1px solid #a78bfa }
+/* "How it spread" network (29 Nov 2026) */
+.net-wrap { position: relative; padding: 0 14px 12px }
+.net-svg { width: 100%; height: 380px; display: block; background: var(--bg); border: 1px solid var(--border); border-radius: 8px }
+.net-ctl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 8px 0 }
+.net-ctl input[type=range] { flex: 1; min-width: 160px }
+.net-tip { position: absolute; pointer-events: none; background: var(--s2); border: 1px solid var(--border); border-radius: 6px;
+           padding: 6px 8px; font-size: 12px; max-width: 280px; color: var(--text); display: none; z-index: 5 }
+.net-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11px; color: var(--muted) }
+.net-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px }
 .card { display: grid; gap: 8px; padding: 12px; background: var(--s2); border: 1px solid var(--border); border-radius: 6px; text-decoration: none; color: inherit; min-width: 0 }
 .card:hover { border-color: var(--accent) }
 .card-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap }
@@ -708,7 +718,7 @@ async function board() {
   $("#main").innerHTML = `
     <section class="panel">
       <div class="howline">
-        <span><b>How to play:</b> every story here has just started spreading. <b>🔥 Will it tip?</b> (trouble for a brand) or <b>📣 Will it go viral?</b> (everyday stories people talk about) — bet YES if you think it blows up, NO if it blows over.</span>
+        <span><b>How to play:</b> every story here has just started spreading. <b>🔥 Will it tip?</b> (trouble for a brand) or <b>📣 Will it go viral?</b> (everyday stories people talk about) — bet YES if you think it blows up, NO if it blows over. <a href="/network" style="white-space:nowrap">🌐 See how the stories connect ›</a></span>
         <button class="btn ghost" onclick="HOW_OPEN=!HOW_OPEN;$('#how-more').hidden=!HOW_OPEN;this.textContent=HOW_OPEN?'HIDE':'HOW IT WORKS'">HOW IT WORKS</button>
       </div>
       <div class="rules" id="how-more" hidden>
@@ -1056,6 +1066,7 @@ async function story(sid) {
         ${IS_MOD ? spreadHtml(d) : ""}
         ${IS_MOD ? breakdownHtml(d) : ""}
         ${d.status === "WATCHING" || d.status === "DELISTED" ? "" : `<section class="panel" id="dc"></section>`}
+        ${d.status === "WATCHING" ? "" : `<section class="panel" id="spread"></section>`}
         <section class="panel">
           <div class="ph"><span class="lbl">Coverage</span><span class="tag">${d.articles.length}</span></div>
           <div class="list">${d.articles.map(art).join("") || (d.bet && d.bet.social ? (() => {
@@ -1086,8 +1097,81 @@ async function story(sid) {
   STORY = d;
   if (d.status !== "WATCHING") { loadMarket(d.sid); loadComments(d.sid); }
   if (IS_MOD) { loadBuzz(d.sid); loadMeasures(d.sid); }
+  loadSpread(d.sid);
 }
 // ── phase 2 measurements (moderators, recorded only) ──
+// ── How it spread: outlets (originals → reprints) and the people posting about it, played back in time ──
+async function loadSpread(sid) {
+  const el = document.getElementById("spread");
+  if (!el) return;
+  let g;
+  try { const r = await fetch("/api/network/story/" + encodeURIComponent(sid)); if (!r.ok) return; g = await r.json(); } catch (e) { return; }
+  const sy = g.syndication || {}, pe = g.people;
+  el.innerHTML = `<div class="ph"><span class="lbl">How it spread</span><span class="tag">network</span></div>
+    <div class="net-wrap">
+      <div class="note" style="padding:0 0 6px">News: <b>${sy.outlets || 0}</b> outlet${sy.outlets === 1 ? "" : "s"} — <b>${sy.independent || 0}</b> wrote their own story${sy.reprints ? `, <b>${sy.reprints}</b> reprinted one (linked to the original)` : ""}.
+        ${pe ? ` People: the <b>${pe.accounts}</b> most engaged Bluesky accounts sit in <b>${pe.groups}</b> separate group${pe.groups === 1 ? "" : "s"} (links = who follows whom${pe.largest_share != null ? `; the biggest group holds ${Math.round(pe.largest_share * 100)}%` : ""}). A story that reaches several separate groups can travel far; one stuck in one group usually dies there.` : " People: not checked on Bluesky yet (every 6 h for listed stories)."}</div>
+      ${!g.nodes.length ? `<div class="empty">Nothing to draw yet.</div>` : `
+      <svg class="net-svg" id="netsvg" role="img" aria-label="Network of outlets and accounts spreading this story"></svg>
+      <div class="net-ctl"><button class="btn ghost" id="netplay">▶ PLAY</button><input type="range" id="nettime" min="0" max="1000" value="1000"><span class="mono" id="netwhen" style="font-size:11px;color:var(--muted)"></span></div>
+      <div class="net-legend"><span><i style="background:var(--amber)"></i>outlet with its own story</span><span><i style="background:var(--muted)"></i>reprint</span>${pe ? `<span><i style="background:var(--accent)"></i>Bluesky account (colour = group, size = followers)</span>` : ""}</div>
+      <div class="net-tip" id="nettip"></div>`}
+    </div>`;
+  if (!g.nodes.length || !window.d3) return;
+  const svg = d3.select("#netsvg"), W = svg.node().clientWidth || 700, H = 380;
+  const pal = ["#00c8f0", "#00e676", "#ff7ab6", "#b388ff", "#ffd54f", "#4dd0e1", "#ff8a65", "#aed581"];
+  const t0 = g.t0 || 0, t1 = Math.max(g.t1 || 0, t0 + 1);
+  const hasPeople = g.nodes.some(n => n.layer === "people");
+  const nodes = g.nodes.map(n => ({ ...n })), links = g.links.map(l => ({ ...l }));
+  const r = n => n.layer === "news" ? (n.kind === "original" ? 7 + 3 * Math.sqrt(n.size) : 5)
+    : 4 + Math.min(18, Math.sqrt(n.size || 0) / 6);
+  const sim = d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(links).id(d => d.id).distance(l => l.kind === "reprint" ? 28 : 40).strength(0.6))
+    .force("charge", d3.forceManyBody().strength(-60))
+    .force("x", d3.forceX(d => !hasPeople ? W / 2 : d.layer === "news" ? W * 0.27 : W * 0.7).strength(0.12))
+    .force("y", d3.forceY(H / 2).strength(0.08))
+    .force("collide", d3.forceCollide(d => r(d) + 2));
+  const L = svg.append("g").selectAll("line").data(links).join("line")
+    .attr("stroke", d => d.kind === "reprint" ? "var(--amber)" : "var(--border)").attr("stroke-opacity", 0.6).attr("stroke-width", 1.2);
+  const N = svg.append("g").selectAll("circle").data(nodes).join("circle")
+    .attr("r", r).attr("stroke", "var(--bg)").attr("stroke-width", 1.5).style("cursor", d => d.url ? "pointer" : "default")
+    .attr("fill", d => d.layer === "news" ? (d.kind === "original" ? "var(--amber)" : "var(--muted)") : pal[(d.group || 0) % pal.length]);
+  const T = svg.append("g").selectAll("text").data(nodes.filter(n => (n.layer === "news" && n.kind === "original") || n.big)).join("text")
+    .text(d => d.label || "").attr("font-size", 10).attr("fill", "var(--muted)").attr("dx", d => r(d) + 3).attr("dy", 3);
+  if (hasPeople) {
+    svg.append("text").text("NEWS").attr("x", W * 0.27).attr("y", 18).attr("text-anchor", "middle").attr("font-size", 10).attr("fill", "var(--dim)").attr("letter-spacing", 2);
+    svg.append("text").text("PEOPLE ON BLUESKY").attr("x", W * 0.7).attr("y", 18).attr("text-anchor", "middle").attr("font-size", 10).attr("fill", "var(--dim)").attr("letter-spacing", 2);
+  }
+  const tip = document.getElementById("nettip");
+  N.on("mousemove", (ev, d) => {
+    tip.style.display = "block";
+    const box = el.querySelector(".net-wrap").getBoundingClientRect();
+    tip.style.left = (ev.clientX - box.left + 12) + "px"; tip.style.top = (ev.clientY - box.top + 12) + "px";
+    tip.innerHTML = d.layer === "news" ? `<b>${esc(d.label || "")}</b>${d.kind === "reprint" ? " (reprint)" : ""}<br>${esc(d.title || "")}<br><span style="color:var(--muted)">${d.ts ? when(d.ts) : ""}</span>`
+      : `<b>${d.label ? "@" + esc(d.label) : "Bluesky account"}</b><br>${(d.size || 0).toLocaleString()} followers · group ${(d.group || 0) + 1}<br><span style="color:var(--muted)">${d.ts ? "first post " + when(d.ts) : ""}</span>`;
+  }).on("mouseleave", () => { tip.style.display = "none"; })
+    .on("click", (ev, d) => { if (d.url) window.open(d.url, "_blank", "noopener"); });
+  sim.on("tick", () => {
+    nodes.forEach(n => { n.x = Math.max(12, Math.min(W - 12, n.x)); n.y = Math.max(24, Math.min(H - 12, n.y)); });
+    L.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+    N.attr("cx", d => d.x).attr("cy", d => d.y); T.attr("x", d => d.x).attr("y", d => d.y);
+  });
+  const rng = document.getElementById("nettime"), lab = document.getElementById("netwhen"), btn = document.getElementById("netplay");
+  const show = v => {
+    const t = t0 + (t1 - t0) * v / 1000, vis = n => !n.ts || n.ts <= t;
+    N.attr("opacity", d => vis(d) ? 1 : 0.06); T.attr("opacity", d => vis(d) ? 1 : 0);
+    L.attr("opacity", d => vis(d.source) && vis(d.target) ? 1 : 0.04);
+    lab.textContent = when(t) + ` · ${nodes.filter(vis).length} of ${nodes.length} shown`;
+  };
+  rng.oninput = () => show(+rng.value);
+  let timer = null;
+  btn.onclick = () => {
+    if (timer) { clearInterval(timer); timer = null; btn.textContent = "▶ PLAY"; return; }
+    let v = 0; rng.value = 0; btn.textContent = "■ STOP";
+    timer = setInterval(() => { v += 8; rng.value = v; show(v); if (v >= 1000) { clearInterval(timer); timer = null; btn.textContent = "▶ PLAY"; } }, 60);
+  };
+  show(1000);
+}
 async function loadMeasures(sid) {
   let m; try { m = await (await fetch("/api/tipping/story/" + encodeURIComponent(sid))).json(); } catch (e) { return; }
   if (!m || (!m.timeline.length && !m.responses.length && !m.bridges.length)) return;

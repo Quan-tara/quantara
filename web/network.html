@@ -1,0 +1,164 @@
+<meta charset="utf-8">
+<title>Story Network — Quantara</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<style>
+:root {
+  --bg: #0f1320; --s1: #151d2e; --s2: #1c2538; --s3: #232f47; --border: #2a3a55;
+  --accent: #00c8f0; --green: #00e676; --red: #ff3d5a; --amber: #ffb300;
+  --text: #f8faff; --muted: #7a95b8; --dim: #4a6080;
+  --mono: 'Space Mono', ui-monospace, Menlo, monospace;
+  --sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  color-scheme: dark;
+}
+* { box-sizing: border-box }
+body { background: var(--bg); color: var(--text); font-family: var(--sans); margin: 0;
+       padding: 16px max(16px, env(safe-area-inset-right, 0px)) 40px max(16px, env(safe-area-inset-left, 0px)) }
+a { color: var(--accent) }
+.top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; max-width: 1200px; margin: 0 auto 10px }
+.top h1 { font-size: 22px; margin: 0 }
+.top a { font-family: var(--mono); font-size: 12px; text-decoration: none }
+.wrap { max-width: 1200px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 16px }
+@media (max-width: 860px) { .wrap { grid-template-columns: minmax(0, 1fr) } }
+.panel { background: var(--s1); border: 1px solid var(--border); border-radius: 10px; padding: 14px; min-width: 0 }
+.lead { color: var(--muted); font-size: 14px; line-height: 1.5; max-width: 75ch; margin: 0 0 10px }
+svg { width: 100%; height: 560px; display: block; background: var(--bg); border: 1px solid var(--border); border-radius: 8px }
+.ctl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px }
+.ctl input[type=range] { flex: 1; min-width: 160px }
+button { background: var(--s2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px;
+         font-family: var(--mono); font-size: 12px; cursor: pointer }
+select { background: var(--s2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-family: var(--mono); font-size: 12px }
+.mono { font-family: var(--mono); font-size: 11px; color: var(--muted) }
+.legend { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; color: var(--muted); margin-top: 10px }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px }
+h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; font-family: var(--mono) }
+.item { padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; line-height: 1.4 }
+.item:first-of-type { border-top: 0 }
+.tip { position: fixed; pointer-events: none; background: var(--s2); border: 1px solid var(--border); border-radius: 6px;
+       padding: 6px 8px; font-size: 12px; max-width: 300px; display: none; z-index: 5 }
+.empty { color: var(--muted); font-size: 13px; padding: 20px 0 }
+</style>
+
+<div class="top"><h1>Constellations of stories</h1><a href="/stories">← back to the stories</a></div>
+<div class="wrap">
+  <div class="panel">
+    <p class="lead">Big shifts rarely come from one story. They come from clusters of overlapping stories that reinforce each other.
+      Here every story that counts in the Food Reputation Index is linked to its <b>theme</b> and its <b>brand</b>; brands named in the same headline are linked to each other.
+      Press play to watch the last days: themes swell, stories appear and fade, brands get pulled in.</p>
+    <svg id="g" role="img" aria-label="Network of themes, brands and stories"></svg>
+    <div class="ctl">
+      <button id="play">▶ PLAY</button>
+      <input type="range" id="t" min="0" max="0" value="0">
+      <select id="days"><option value="3">3 days</option><option value="7" selected>7 days</option><option value="14">14 days</option></select>
+      <span class="mono" id="when"></span>
+    </div>
+    <div class="legend" id="legend"></div>
+  </div>
+  <div class="panel">
+    <h2>Spillover</h2>
+    <div class="lead" style="font-size:13px">A brand that joins a theme while another brand is already in it — trouble travelling across the industry.</div>
+    <div id="spill"><div class="empty">Loading…</div></div>
+    <h2 style="margin-top:18px">Right now</h2>
+    <div id="now"><div class="empty">Loading…</div></div>
+  </div>
+</div>
+<div class="tip" id="tip"></div>
+
+<script>
+const COLORS = { safety: "#ff3d5a", greedflation: "#ffb300", workers: "#00e676", ingredients: "#b388ff", fees: "#4dd0e1",
+                 culture: "#ff7ab6", automation: "#00c8f0" };
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const when = t => new Date(t * 1000).toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
+let timer = null;
+
+async function load(days) {
+  const svg = d3.select("#g"); svg.selectAll("*").remove();
+  let D;
+  try { D = await (await fetch(`/api/network/constellation?days=${days}`)).json(); }
+  catch (e) { document.getElementById("now").innerHTML = `<div class="empty">Could not load the network.</div>`; return; }
+  const frames = D.frames || [];
+  const W = svg.node().clientWidth || 800, H = 560;
+  if (!frames.length || !D.nodes.length) {
+    svg.append("text").text("No theme history in this period yet.").attr("x", W / 2).attr("y", H / 2).attr("text-anchor", "middle").attr("fill", "var(--muted)");
+    document.getElementById("spill").innerHTML = document.getElementById("now").innerHTML = `<div class="empty">Nothing yet.</div>`;
+    return;
+  }
+  const themeKey = id => id.slice(2);
+  const nodes = D.nodes.map(n => ({ ...n })), byId = Object.fromEntries(nodes.map(n => [n.id, n]));
+  const links = D.links.filter(l => byId[l.source] && byId[l.target]).map(l => ({ ...l }));
+  // a story's colour = its first theme
+  const storyTheme = {};
+  links.forEach(l => { if (l.kind === "theme" && !storyTheme[l.source]) storyTheme[l.source] = themeKey(l.target); });
+  const color = n => n.kind === "theme" ? (COLORS[themeKey(n.id)] || "#7a95b8") : n.kind === "brand" ? "#f8faff" : (COLORS[storyTheme[n.id]] || "#7a95b8");
+  const sim = d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(links).id(d => d.id).distance(l => l.kind === "theme" ? 90 : l.kind === "co" ? 70 : 40).strength(l => l.kind === "theme" ? 0.25 : 0.5))
+    .force("charge", d3.forceManyBody().strength(d => d.kind === "theme" ? -500 : d.kind === "brand" ? -160 : -40))
+    .force("center", d3.forceCenter(W / 2, H / 2))
+    .force("collide", d3.forceCollide(d => (d.r || 8) + 4));
+  const L = svg.append("g").selectAll("line").data(links).join("line")
+    .attr("stroke", l => l.kind === "co" ? "#f8faff" : "var(--border)").attr("stroke-width", l => l.kind === "co" ? 1.5 : 1)
+    .attr("stroke-dasharray", l => l.kind === "co" ? "4 3" : null);
+  const N = svg.append("g").selectAll("circle").data(nodes).join("circle")
+    .attr("fill", color).attr("stroke", "var(--bg)").attr("stroke-width", 1.5)
+    .style("cursor", d => d.kind === "story" ? "pointer" : "default");
+  const T = svg.append("g").selectAll("text").data(nodes.filter(n => n.kind !== "story")).join("text")
+    .text(d => d.label).attr("font-size", d => d.kind === "theme" ? 13 : 11).attr("font-weight", d => d.kind === "theme" ? 700 : 500)
+    .attr("fill", d => d.kind === "theme" ? color(d) : "var(--text)").attr("text-anchor", "middle");
+  const tip = document.getElementById("tip");
+  N.on("mousemove", (ev, d) => {
+    tip.style.display = "block"; tip.style.left = ev.clientX + 12 + "px"; tip.style.top = ev.clientY + 12 + "px";
+    tip.innerHTML = d.kind === "story" ? `<b>${esc(d.brand || "")}</b><br>${esc(d.label)}<br><span style="color:var(--muted)">weight now ${(d.w || 0).toFixed(1)} · peak ${d.peak}</span>`
+      : d.kind === "brand" ? `<b>${esc(d.label)}</b><br>${d.stories} stor${d.stories === 1 ? "y" : "ies"} in this period`
+      : `<b>${esc(d.label)}</b><br>strength ${(d.w || 0).toFixed(1)}`;
+  }).on("mouseleave", () => { tip.style.display = "none"; })
+    .on("click", (ev, d) => { if (d.kind === "story") location.href = "/story/" + encodeURIComponent(d.sid); });
+  sim.on("tick", () => {
+    nodes.forEach(n => { n.x = Math.max(20, Math.min(W - 20, n.x)); n.y = Math.max(20, Math.min(H - 20, n.y)); });
+    L.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
+    N.attr("cx", d => d.x).attr("cy", d => d.y);
+    T.attr("x", d => d.x).attr("y", d => d.y - (d.r || 8) - 4);
+  });
+  // one frame = one hourly reading of the theme world
+  const seen = new Set();
+  const show = i => {
+    const f = frames[i]; if (!f) return;
+    const seenUpTo = new Set();
+    frames.slice(0, i + 1).forEach(fr => Object.keys(fr.stories).forEach(s => seenUpTo.add(s)));
+    nodes.forEach(n => {
+      if (n.kind === "theme") { n.w = f.themes[themeKey(n.id)] || 0; n.r = 10 + Math.min(40, Math.sqrt(n.w) * 3); n.on = true; }
+      else if (n.kind === "story") { n.w = f.stories[n.sid] || 0; n.on = n.w > 0; n.past = !n.on && seenUpTo.has(n.sid); n.r = 3 + Math.min(14, Math.sqrt(n.w) * 1.6); }
+    });
+    nodes.filter(n => n.kind === "brand").forEach(b => {
+      const mine = links.filter(l => l.kind === "brand" && l.target.id === b.id).map(l => l.source);
+      b.w = mine.reduce((s, x) => s + (x.on ? x.w : 0), 0); b.on = b.w > 0; b.past = !b.on && mine.some(x => x.past);
+      b.r = 6 + Math.min(20, Math.sqrt(b.w) * 2);
+    });
+    N.transition().duration(250).attr("r", d => d.r).attr("opacity", d => d.kind === "theme" ? (d.w > 0 ? 1 : 0.25) : d.on ? 1 : d.past ? 0.15 : 0);
+    T.transition().duration(250).attr("opacity", d => d.kind === "theme" ? (d.w > 0 ? 1 : 0.35) : d.on ? 1 : d.past ? 0.25 : 0);
+    L.transition().duration(250).attr("opacity", l => (l.source.on || l.source.kind === "theme") && (l.target.on || l.target.kind === "theme") ? 0.7 : 0.03);
+    sim.force("collide").radius(d => (d.r || 8) + 4); sim.alpha(0.3).restart();
+    document.getElementById("when").textContent = when(f.ts);
+    const live = nodes.filter(n => n.kind === "story" && n.on).sort((a, b) => b.w - a.w).slice(0, 6);
+    document.getElementById("now").innerHTML = live.length ? live.map(s => `<div class="item"><b>${esc(s.brand || "—")}</b> · <span style="color:${color(s)}">${esc((D.nodes.find(x => x.id === "t:" + storyTheme[s.id]) || {}).label || "")}</span><br><a href="/story/${encodeURIComponent(s.sid)}">${esc(s.label)}</a></div>`).join("")
+      : `<div class="empty">No story counts in the index at this moment.</div>`;
+  };
+  const rng = document.getElementById("t"); rng.max = frames.length - 1; rng.value = frames.length - 1;
+  rng.oninput = () => show(+rng.value);
+  const btn = document.getElementById("play");
+  btn.onclick = () => {
+    if (timer) { clearInterval(timer); timer = null; btn.textContent = "▶ PLAY"; return; }
+    let i = 0; btn.textContent = "■ STOP";
+    timer = setInterval(() => { rng.value = i; show(i); i += 1; if (i >= frames.length) { clearInterval(timer); timer = null; btn.textContent = "▶ PLAY"; } }, Math.max(40, 6000 / frames.length));
+  };
+  show(frames.length - 1);
+  document.getElementById("legend").innerHTML = nodes.filter(n => n.kind === "theme").map(t => `<span><i style="background:${color(t)}"></i>${esc(t.label)}</span>`).join("")
+    + `<span><i style="background:#f8faff"></i>brand</span><span>small dots = stories · dashed line = brands named in the same headline</span>`;
+  const sp = D.spillover || [];
+  const lbl = k => (D.nodes.find(x => x.id === "t:" + k) || {}).label || k;
+  document.getElementById("spill").innerHTML = sp.length ? sp.slice().reverse().map(s => `<div class="item"><b>${esc(s.brand)}</b> joined <span style="color:${COLORS[s.theme] || "inherit"}">${esc(lbl(s.theme))}</span> after <b>${esc(s.after)}</b>${s.hours_after ? ` (${s.hours_after} h later)` : ""}<br><span class="mono">${when(s.at)}</span></div>`).join("")
+    : `<div class="empty">No spillover in this period.</div>`;
+}
+document.getElementById("days").onchange = e => { if (timer) { clearInterval(timer); timer = null; document.getElementById("play").textContent = "▶ PLAY"; } load(+e.target.value); };
+load(7);
+</script>

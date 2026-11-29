@@ -65,6 +65,7 @@ async def startup_event():
             "ALTER TABLE forward_log ADD COLUMN IF NOT EXISTS features TEXT",
             "ALTER TABLE forward_log ALTER COLUMN label TYPE VARCHAR(80)",
             "ALTER TABLE attention_items ADD COLUMN IF NOT EXISTS days TEXT",
+            "ALTER TABLE story_bridges ADD COLUMN IF NOT EXISTS graph TEXT",
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
         ]
         for _sql in _migrations:
@@ -1504,6 +1505,38 @@ def api_spot_undo(card_sid: str, user_id: str):
         return {"ok": True, "undone": n}
     finally:
         session.close()
+
+
+@app.get("/api/network/story/{sid}")
+def api_network_story(sid: str):
+    """How a story spread: outlets (originals and reprints) and the Bluesky accounts posting about it."""
+    import json as _json
+    from db.models import Narrative
+    from engine.network import story_graph
+    session = SessionLocal()
+    try:
+        n = session.query(Narrative).filter(Narrative.sid == sid[:16]).first()
+        if not n:
+            raise HTTPException(status_code=404, detail="Unknown story")
+        return story_graph(session, n.sid, _json.loads(n.snapshot or "{}"))
+    finally:
+        session.close()
+
+
+@app.get("/api/network/constellation")
+def api_network_constellation(days: int = 7):
+    """The theme world over the last days: themes, brands, stories and their links, in hourly frames."""
+    from engine.network import constellation
+    session = SessionLocal()
+    try:
+        return constellation(session, max(1, min(days, 14)))
+    finally:
+        session.close()
+
+
+@app.get("/network")
+def serve_network():
+    return FileResponse(os.path.join(os.path.dirname(__file__), "network.html"))
 
 
 @app.get("/api/transitions/report")

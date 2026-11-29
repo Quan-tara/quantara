@@ -1134,7 +1134,8 @@ async function loadMakeup(sid) {
     const n = m.now, rc = m.recurrence || {};
     const nth = rc.earlier_180d + 1, ord = nth % 10 === 1 && nth !== 11 ? "st" : nth % 10 === 2 && nth !== 12 ? "nd" : nth % 10 === 3 && nth !== 13 ? "rd" : "th";
     const last = (rc.last || [])[0];
-    h += `<div class="mk-fam"><span class="mk-big">${esc(n.family_label)}</span>
+    h += `${n.posts === 0 ? `<div class="note" style="padding:0">Read from the headlines only — no posts by people about it were stored, so emotion may show as zero.</div>` : ""}
+      <div class="mk-fam"><span class="mk-big">${esc(n.family_label)}</span>
       <span class="mk-sub">${rc.earlier_180d ? `the ${nth}${ord} story of this kind in 6 months${last ? ` · last one ${rc.days_since_last} days earlier: <a href="/story/${encodeURIComponent(last.sid)}">${esc(last.title)}</a> — <b>${esc(last.result)}</b>` : ""}`
         : "the first story of this kind since we started reading them"}</span></div>
       <div class="mk-els">

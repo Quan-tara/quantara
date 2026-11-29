@@ -1141,7 +1141,11 @@ async function loadBelief(sid) {
       <div class="diff-n"><div><b>${n.stories}</b><span>stories carry it</span></div><div><b>${n.brand_count}</b><span>brand${n.brand_count === 1 ? "" : "s"}</span></div>
         <div><b>${n.last_3d}</b><span>new stories in 3 days (${n.prev_3d} the 3 days before)</span></div></div>
       <div class="bl-days" title="stories carrying it per day, last 14 days">${n.per_day_14d.map(v => `<i style="height:${Math.round(4 + 26 * v / mx)}px;opacity:${v ? 1 : .25}"></i>`).join("")}</div>
+      ${n.epidemic ? `<div class="mk-sub">Epidemic: <b style="color:var(--text)">${esc(n.epidemic.phase)}</b> · R ${n.epidemic.r}
+        ${n.epidemic.doubling_days ? ` · doubles every ${n.epidemic.doubling_days} days` : n.epidemic.half_life_days ? ` · halves every ${n.epidemic.half_life_days} days` : ""}
+        <span style="color:var(--dim)">(R = new stories in the last 3 days ÷ the 3 days before)</span></div>` : ""}
       ${n.brands.length > 1 ? `<div class="mk-sub">Brands it has reached: ${esc(n.brands.join(", "))}</div>` : ""}
+      ${(n.exposed || []).length ? `<div class="mk-sub">Exposed — in the same theme, not hit yet: <b style="color:var(--amber)">${esc(n.exposed.join(", "))}</b></div>` : ""}
       ${others.length ? `<div class="mk-sub">Other stories carrying it:<br>${others.map(c => `<a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title || "")}</a>${c.brand ? ` <span class="mono">(${esc(c.brand)})</span>` : ""}`).join("<br>")}</div>` : ""}
     </div>
     <div class="note">Shiller: a narrative is a belief people retell, and the stories are its carriers — one narrative can hit many brands.

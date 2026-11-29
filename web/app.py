@@ -1518,6 +1518,17 @@ def api_beliefs(days: float = 14.0):
         session.close()
 
 
+@app.get("/api/beliefs/report")
+def api_beliefs_report():
+    """Did 'exposed brands' predict which brand a narrative reached next? Recorded only — read after a few weeks."""
+    from engine.beliefs import report
+    session = SessionLocal()
+    try:
+        return report(session)
+    finally:
+        session.close()
+
+
 @app.get("/api/beliefs/story/{sid}")
 def api_beliefs_story(sid: str):
     """The narrative a story carries, with how far that narrative has spread."""

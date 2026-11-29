@@ -66,6 +66,7 @@ async def startup_event():
             "ALTER TABLE forward_log ALTER COLUMN label TYPE VARCHAR(80)",
             "ALTER TABLE attention_items ADD COLUMN IF NOT EXISTS days TEXT",
             "ALTER TABLE story_bridges ADD COLUMN IF NOT EXISTS graph TEXT",
+            "ALTER TABLE miss_events ADD COLUMN IF NOT EXISTS why VARCHAR(12)",
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
         ]
         for _sql in _migrations:

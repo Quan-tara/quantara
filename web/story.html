@@ -845,16 +845,18 @@ async function missPanel() {
   const el = document.getElementById("miss"); if (!el) return;
   let d; try { d = await (await fetch("/api/reality/misses")).json(); } catch (e) { return; }
   const k = d.by_kind || {}, pct = x => x == null ? "–" : Math.round(x * 100) + "%";
+  const whyTag = { reputation: "reputation", business: "business news", good: "good news", unclear: "unclear" };
   const lbl = { attention: "Attention spikes (Wikipedia)", price: "Share falls (beyond the market)" };
   const tag = { ahead: `<b style="color:var(--green)">seen ahead</b>`, same: `<b style="color:var(--amber)">seen, not early</b>`, missed: `<b style="color:var(--red)">missed</b>` };
   const evs = (d.events || []).filter(e => e.seen !== "ahead").slice(0, 12);
   el.innerHTML = `<div class="msec"><div class="msec-h"><span>5 · What we missed</span><span class="tag">test · last ${d.days} days</span></div>
       <div class="msec-d">Checked backwards from real damage: for every brand with a sudden attention spike or a share fall beyond the market, did we have a story about it before? Every miss shows a gap (a word, a brand, a source). Pageviews also jump for good news and shares for earnings — the headlines show which it was. Recorded only.</div></div>
     ${Object.keys(k).length ? `<div class="list">${Object.entries(k).map(([kind, v]) => `<div class="li"><span>${esc(lbl[kind] || kind)}</span>
-      <div class="m"><span>${v.shocks} shocks</span><span>seen ahead ${pct(v.ahead_rate)}</span><b style="color:var(--red)">missed ${pct(v.miss_rate)}</b></div></div>`).join("")}</div>`
-      : `<div class="note">No shocks checked yet — the check runs once a day.</div>`}
+      <div class="m"><span>${v.shocks} shocks</span>${v.missed_not_reputation ? `<span>${v.missed_not_reputation} were business / good news — not counted</span>` : ""}<span>seen ahead ${pct(v.ahead_rate)}</span><b style="color:var(--red)">missed ${pct(v.miss_rate)}</b>${v.missed_unread ? `<span>(${v.missed_unread} misses not read yet)</span>` : ""}</div></div>`).join("")}</div>`
+      : `<div class="note">No shocks since the current collection rules started (${esc(d.rules_since || "")}).</div>`}
+    ${Object.keys(d.before_rules || {}).length ? `<div class="note">Before ${esc(d.rules_since)} (much smaller net, shown apart): ${Object.values(d.before_rules).reduce((a, v) => a + v.shocks, 0)} shocks.</div>` : ""}
     ${evs.length ? `<div class="msub">Not seen early</div><div class="list">${evs.map(e => `<div class="li"><span><b>${esc(e.brand)}</b> · ${esc(e.day)} · ${e.kind === "price" ? e.size + "% vs market" : e.size + "× normal views"} · ${tag[e.seen] || ""}</span>
-      <div class="m">${e.our_title ? `<span>ours: ${esc(e.our_title.slice(0, 90))}</span>` : ""}${(e.headlines || []).slice(0, 2).map(h => `<a href="${esc(h.url || "#")}" target="_blank" rel="noopener">${esc((h.title || "").slice(0, 90))}</a>`).join("")}</div></div>`).join("")}</div>` : ""}`;
+      <div class="m">${e.why ? `<b>${esc(whyTag[e.why] || e.why)}</b>` : e.seen === "missed" ? `<span>not read yet</span>` : ""}${e.period === "before" ? `<span>before current rules</span>` : ""}${e.our_title ? `<span>ours: ${esc(e.our_title.slice(0, 90))}</span>` : ""}${(e.headlines || []).slice(0, 2).map(h => `<a href="${esc(h.url || "#")}" target="_blank" rel="noopener">${esc((h.title || "").slice(0, 90))}</a>`).join("")}</div></div>`).join("")}</div>` : ""}`;
 }
 async function myStories() {
   const el = $("#mine"); if (!el) return;
@@ -1142,8 +1144,9 @@ async function story(sid) {
 function lifeHtml(l) {
   let h = "";
   const b = l.behaviour, hi = l.history;
-  if (b && b.top) h += `<div class="mk-sub">People acting on it: searches for <b style="color:var(--text)">“${esc(b.top.phrase)}”</b> at
-    <b style="color:${b.acted ? "var(--red)" : "var(--text)"}">${b.top.ratio}×</b> their normal level${b.acted ? " — <b style='color:var(--red)'>people are acting</b>" : ""}
+  if (b && b.top) h += `<div class="mk-sub">People acting on it: searches for <b style="color:var(--text)">“${esc(b.top.phrase)}”</b>
+    ${b.top.rare ? `— <b style="color:var(--text)">barely searched before</b>, now searched on ${b.top.days_on || 0} of the last 7 days` : `at <b style="color:${b.acted ? "var(--red)" : "var(--text)"}">${b.top.ratio}×</b> their normal level`}
+    ${b.acted ? " — <b style='color:var(--red)'>people are acting</b>" : ""}
     <span style="color:var(--dim)">(last 7 days vs the 8 weeks before, US, Google Trends)</span></div>`;
   else if (l.terms && (l.terms.action || []).length) h += `<div class="mk-sub">People acting on it: will track searches for ${l.terms.action.map(t => "“" + esc(t) + "”").join(", ")} (checked daily)</div>`;
   if (hi && hi.peak) h += `<div class="mk-sub">Its long life: searched since ${esc(hi.first_year || "2004")} · all-time peak ${esc(hi.peak)}

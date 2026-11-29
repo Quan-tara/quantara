@@ -383,6 +383,7 @@ def outcome(session, brand, ts, cache):
             "excess_30d": excess_return(closes, cache["$bench"], day0, 30),
             "excess_90d": excess_return(closes, cache["$bench"], day0, 90),
             "beta": None if beta is None else round(beta, 2),
+            "abnormal_5d": abnormal_return(closes, cache["$bench"], day0, 5, beta),     # event-study window: read in a week
             "abnormal_30d": abnormal_return(closes, cache["$bench"], day0, 30, beta),
             "abnormal_90d": abnormal_return(closes, cache["$bench"], day0, 90, beta), "listed_day": day0.isoformat(),
             **_money_outcomes(session, brand, day0, cache)}
@@ -521,6 +522,7 @@ def _report(session):
                 if x is not None:
                     controls.append({"brand": b, "attention_x": x, "spike": x >= SPIKE_X,
                                      "excess_30d": excess_return(closes, cache.get("$bench", {}), d, 30),
+                                     "abnormal_5d": abnormal_return(closes, cache.get("$bench", {}), d, 5),
                                      "abnormal_30d": abnormal_return(closes, cache.get("$bench", {}), d, 30)})
             d += timedelta(days=7)
 
@@ -549,6 +551,8 @@ def _report(session):
     ex_c, n_ex_c = _mean([c["excess_30d"] for c in controls])
     ab_w, n_ab_w = _mean([p.get("abnormal_30d") for p in past])
     ab_c, n_ab_c = _mean([c.get("abnormal_30d") for c in controls])
+    ab5_w, n_ab5_w = _mean([p.get("abnormal_5d") for p in past])
+    ab5_c, n_ab5_c = _mean([c.get("abnormal_5d") for c in controls])
 
     # D) forward log, with results where enough time has passed
     fwd = []
@@ -611,7 +615,7 @@ def _report(session):
     for f in fwd:
         if f.get("previous"):
             continue
-        k = kinds.setdefault(f["kind"], {"entries": 0, "checked": 0, "spikes": 0, "ex30": [], "ab30": [],
+        k = kinds.setdefault(f["kind"], {"entries": 0, "checked": 0, "spikes": 0, "ex30": [], "ab30": [], "ab5": [],
                                          "sj": [], "ad": [], "rv": []})
         k["entries"] += 1
         o = f.get("result") or {}
@@ -622,6 +626,8 @@ def _report(session):
             k["ex30"].append(o["excess_30d"])
         if o.get("abnormal_30d") is not None:
             k["ab30"].append(o["abnormal_30d"])
+        if o.get("abnormal_5d") is not None:
+            k["ab5"].append(o["abnormal_5d"])
         for key, col in (("search_jump", "sj"), ("app_drop", "ad"), ("revenue_slowdown", "rv")):
             if o.get(key) is not None:
                 k[col].append(bool(o[key]))
@@ -672,6 +678,8 @@ def _report(session):
                    "range": wilson(v["spikes"], v["checked"]),
                    "abnormal_30d": round(sum(v["ab30"]) / len(v["ab30"]), 2) if v["ab30"] else None,
                    "n_abnormal": len(v["ab30"]), "abnormal_range": mean_range(v["ab30"]),
+                   "abnormal_5d": round(sum(v["ab5"]) / len(v["ab5"]), 2) if v["ab5"] else None,
+                   "n_abnormal_5d": len(v["ab5"]), "abnormal_5d_range": mean_range(v["ab5"]),
                    "money": {name: {"rate": round(100 * sum(xs) / len(xs), 1), "n": len(xs)} if xs else None
                              for name, xs in (("search_jump", v["sj"]), ("app_drop", v["ad"]),
                                               ("revenue_slowdown", v["rv"]))}}
@@ -688,6 +696,8 @@ def _report(session):
             "abnormal_30d_after_warning": ab_w, "n_abnormal_warning": n_ab_w,
             "abnormal_30d_range": mean_range([p.get("abnormal_30d") for p in past]),
             "abnormal_30d_ordinary_days": ab_c, "n_abnormal_ordinary": n_ab_c,
+            "abnormal_5d_after_warning": ab5_w, "n_abnormal_5d_warning": n_ab5_w,
+            "abnormal_5d_ordinary_days": ab5_c, "n_abnormal_5d_ordinary": n_ab5_c,
             "lift": round(hit / base_rate, 1) if hit is not None and base_rate else None,
             "excess_30d_after_warning": ex_w, "n_excess_warning": n_ex_w,
             "excess_30d_ordinary_days": ex_c, "n_excess_ordinary": n_ex_c,

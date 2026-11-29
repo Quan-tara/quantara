@@ -193,7 +193,7 @@ def record(session, rows, now=None, ask=None):
         pass
     if not todo:
         try:
-            tick(session, now)
+            tick(session, now, ask)
         except Exception as e:
             session.rollback()
             print(f"⚠️ narrative epidemic: {e}")
@@ -258,7 +258,7 @@ def record(session, rows, now=None, ask=None):
         session.commit()
         print(f"💭 narratives: {done} stor{'y' if done == 1 else 'ies'} read")
     try:
-        tick(session, now)
+        tick(session, now, ask)
     except Exception as e:
         session.rollback()
         print(f"⚠️ narrative epidemic: {e}")
@@ -286,11 +286,21 @@ def _ids_into(session, bid):
     return ids
 
 
+def _dedupe(links):
+    """The same headline stored under two story ids (a re-listing, a second cluster) is one carrier: keep the earliest."""
+    from engine.network import _norm_title
+    first = {}
+    for l in sorted(links, key=lambda l: l.ts):
+        first.setdefault(_norm_title(l.title or l.sid), l)
+    return sorted(first.values(), key=lambda l: -l.ts)
+
+
 def _summary(session, b, now, links=None):
     ids = _ids_into(session, b.id)
     links = links if links is not None else session.query(BeliefLink.sid, BeliefLink.ts, BeliefLink.brand, BeliefLink.title,
                                                           BeliefLink.variant, BeliefLink.weight) \
         .filter(BeliefLink.belief_id.in_(ids)).order_by(BeliefLink.ts.desc()).all()
+    links = _dedupe(links)
     d3 = sum(1 for l in links if l.ts >= now - 3 * 86400)
     p3 = sum(1 for l in links if now - 6 * 86400 <= l.ts < now - 3 * 86400)
     try:
@@ -467,13 +477,83 @@ def exposed_brands(carriers, family, theme_brands):
     return [b for b, _ in sorted(pool.items(), key=lambda x: (-x[1], x[0])) if b.lower() not in have][:EXPOSED_N]
 
 
-def tick(session, now=None):
+BIG_US = ["Walmart", "Kroger", "Costco", "Target", "Aldi", "Albertsons", "Whole Foods", "Trader Joe's", "Publix", "Dollar General",
+          "Dollar Tree", "McDonald's", "Starbucks", "Taco Bell", "Chipotle", "Wendy's", "Burger King", "Domino's", "Subway",
+          "Chick-fil-A", "KFC", "PepsiCo", "Coca-Cola", "Kraft Heinz", "General Mills", "Kellogg's", "Nestlé", "Mondelez",
+          "Hershey", "Tyson", "DoorDash", "Instacart"]
+
+_CONSOLIDATE = """These are the live economic narratives (beliefs people retell) we track in US food & drink:
+{items}
+
+1. Which of them are the SAME belief told twice (same claim, maybe different words or examples)? Only pairs you are sure about.
+2. For each narrative, which brands from this list are most exposed — the most likely next targets of the same belief — and are not
+   carriers yet? Pick 0 to 4, only brands where the belief really fits their business (a grocery-price belief fits grocers, not burger chains).
+   Brands: {brands}
+Answer JSON only: {{"same": [[id, id]], "exposed": {{"id": ["Brand", "Brand"]}}}}"""
+
+
+def consolidate(session, now, ask=None):
+    """One AI call per snapshot: merge narratives that are the same belief, and name the exposed brands for each.
+    Returns {belief id: [exposed brands]} or None (AI unavailable / over budget → the theme-based fallback is used)."""
+    if _budget(now) <= 0:
+        return None
+    live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - 30 * 86400).all()
+    if not live:
+        return {}
+    summ = {b.id: _summary(session, b, now) for b in live}
+    pool = list(BIG_US)
+    for (br,) in session.query(BeliefLink.brand).filter(BeliefLink.ts >= now - 30 * 86400, BeliefLink.brand.isnot(None)).distinct().all():
+        if br and br.lower() not in [x.lower() for x in pool]:
+            pool.append(br)
+    items = "\n".join(f'{b.id}: "{b.name}" — {b.claim} (family {b.family}; carriers: {", ".join(summ[b.id]["brands"]) or "no brand"})'
+                       for b in live)
+    if ask is None:
+        from engine.narratives import ask_json as ask
+    _calls["n"] += 1
+    try:
+        res = ask(_CONSOLIDATE.format(items=items, brands=", ".join(pool[:80])), max_tokens=120 + 40 * len(live))
+    except Exception:
+        res = None
+    if not isinstance(res, dict):
+        return None
+    ids = {b.id for b in live}
+    for pair in res.get("same") or []:
+        try:
+            a, c = int(pair[0]), int(pair[1])
+        except Exception:
+            continue
+        if a in ids and c in ids and a != c:
+            big, small = (a, c) if summ[a]["stories"] >= summ[c]["stories"] else (c, a)
+            try:
+                merge(session, small, big)
+                print(f"💭 narratives: merged #{small} into #{big} (same belief)")
+            except (LookupError, ValueError):
+                pass
+    lower = {x.lower(): x for x in pool}
+    out = {}
+    for k, v in (res.get("exposed") or {}).items():
+        try:
+            bid = int(k)
+        except Exception:
+            continue
+        have = {x.lower() for x in summ.get(bid, {}).get("brands", [])}
+        out[bid] = [lower[x.lower()] for x in (v or []) if isinstance(x, str) and x.lower() in lower and x.lower() not in have][:4]
+    return out
+
+
+def tick(session, now=None, ask=None):
     """Snapshot of every live narrative every TICK_EVERY_S. Returns how many were stored."""
     now = now or time.time()
     last = session.query(func.max(BeliefTick.ts)).scalar()
     if last and now - last < TICK_EVERY_S - 300:
         return 0
-    tb = _theme_brands(session, now)
+    try:
+        ai_exposed = consolidate(session, now, ask)
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ narratives consolidate: {e}")
+        ai_exposed = None
+    tb = _theme_brands(session, now) if ai_exposed is None else {}
     n = 0
     for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - 14 * 86400).all():
         s = _summary(session, b, now)
@@ -486,7 +566,8 @@ def tick(session, now=None):
         session.add(BeliefTick(belief_id=b.id, ts=now, stories=s["stories"], stories_7d=sum(s["per_day_14d"][-7:]),
                                brands=json.dumps(s["brands"])[:600], r=ep["r"], growth=ep["growth_per_day"],
                                new_brands=sum(1 for t in firsts.values() if t >= now - 7 * 86400),
-                               exposed=json.dumps(exposed_brands(s["brands"], b.family, tb))[:600]))
+                               exposed=json.dumps(ai_exposed.get(b.id, []) if ai_exposed is not None
+                                                  else exposed_brands(s["brands"], b.family, tb))[:600]))
         n += 1
     if n:
         session.commit()

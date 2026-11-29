@@ -15,7 +15,7 @@ def _eta(have, need, per_day, now):
     if have >= need:
         return "ready"
     if per_day is None:
-        return "waits for listed stories to finish"
+        return "see note"
     if not per_day:
         return "no new cases in the last 7 days"
     return (datetime.fromtimestamp(now, timezone.utc) + timedelta(days=(need - have) / per_day)).strftime("%d %b %Y")
@@ -59,6 +59,15 @@ def status(session, now=None):
                         "Food & drink and brand-scandal stories that start spreading; each needs 5 days to finish."))
     except Exception as e:
         out.append(_row("Tip rule", "", 0, NEEDED, None, now, f"error: {e}"[:200]))
+    try:                                      # the same question on 3 years of past stories (engine/news_history)
+        from engine.news_history import results as nh, progress as nhp
+        h = nh(session)
+        p = nhp()
+        out.append(_row("Tip rule (3 years of history)", "Same question on past stories: how often do they tip, and do tipped ones hurt the share?",
+                        h.get("cases") or 0, NEEDED, None, now,
+                        ("running: " + p["msg"]) if p["running"] else "starts by itself at the next collector run"))
+    except Exception as e:
+        out.append(_row("Tip rule (3 years of history)", "", 0, NEEDED, None, now, f"error: {e}"[:200]))
     # 3) recorded-only layers
     try:
         from engine.transitions import report as tr

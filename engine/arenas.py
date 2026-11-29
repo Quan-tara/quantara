@@ -578,6 +578,11 @@ def collect_all_arenas():
         _miss_check()
     except Exception as e:
         print(f"❌ miss check error: {e}")
+    try:                                         # 29 Nov 2026: 3 years of past trouble stories for the tip test (background)
+        from engine.news_history import resume as _news_history
+        _news_history()
+    except Exception as e:
+        print(f"❌ news history error: {e}")
     try:
         from engine.social import run_social_checks
         run_social_checks()

@@ -722,6 +722,7 @@ class StoryBridges(Base):
     largest_share = Column(Float, nullable=True)        # share of sampled authors in the biggest group
     audience      = Column(Integer, nullable=True)      # followers of the sampled authors, summed
     big_accounts  = Column(Integer, nullable=True)      # sampled authors with 10k+ followers
+    graph         = Column(Text, nullable=True)         # JSON nodes/edges for the story page's spread view
     status        = Column(String(12), nullable=False, default="OK")
 
 

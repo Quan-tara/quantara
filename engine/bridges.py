@@ -13,6 +13,7 @@ Recorded: authors, groups, share of the biggest group, combined audience, big ac
 An approximation (one page of follows per author), good enough to see a story spread from one circle to many.
 """
 
+import json
 import time
 
 import requests
@@ -31,6 +32,25 @@ def _get(path, params):
     if r.status_code != 200:
         raise RuntimeError(f"{path} HTTP {r.status_code}")
     return r.json()
+
+
+def labels(authors, follows):
+    """Group label per author (connected components of the follow links among `authors`)."""
+    parent = {a: a for a in authors}
+
+    def find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for a in authors:
+        for b in follows.get(a, ()):
+            if b in parent:
+                ra, rb = find(a), find(b)
+                if ra != rb:
+                    parent[ra] = rb
+    roots = {}
+    return {a: roots.setdefault(find(a), len(roots)) for a in authors}
 
 
 def groups(authors, follows):
@@ -55,8 +75,17 @@ def groups(authors, follows):
     return sorted(sizes.values(), reverse=True)
 
 
+def _ts(p):
+    from datetime import datetime
+    s = p.get("indexedAt") or (p.get("record") or {}).get("createdAt")
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except Exception:
+        return None
+
+
 def measure(posts):
-    eng = {}
+    eng, first, handle = {}, {}, {}
     for p in posts:
         a = p.get("author") or {}
         did = a.get("did")
@@ -64,12 +93,17 @@ def measure(posts):
             continue
         e = 1 + (p.get("likeCount") or 0) + 2 * ((p.get("repostCount") or 0) + (p.get("quoteCount") or 0))
         eng[did] = eng.get(did, 0) + e
+        t = _ts(p)
+        if t and (did not in first or t < first[did]):
+            first[did] = t
+        handle[did] = a.get("handle")
     sample = [d for d, _ in sorted(eng.items(), key=lambda x: -x[1])[:SAMPLE]]
-    follows, audience, big = {}, 0, 0
+    follows, audience, big, fol = {}, 0, 0, {}
     if sample:
         prof = _get("app.bsky.actor.getProfiles", [("actors", d) for d in sample])
         for p in prof.get("profiles", []):
             f = p.get("followersCount") or 0
+            fol[p.get("did")] = f
             audience += f
             big += f >= BIG
     for d in sample:
@@ -79,8 +113,16 @@ def measure(posts):
         except Exception:
             follows[d] = set()
     g = groups(sample, follows)
+    lab = labels(sample, follows)
+    idx = {d: i for i, d in enumerate(sample)}
+    # the spread graph for the story page — private people stay anonymous: only 10k+ accounts keep their handle
+    graph = {"nodes": [{"i": idx[d], "followers": fol.get(d, 0), "eng": eng.get(d, 0), "ts": first.get(d),
+                        "group": lab.get(d), "handle": handle.get(d) if fol.get(d, 0) >= BIG else None}
+                       for d in sample],
+             "edges": [[idx[a], idx[b]] for a in sample for b in follows.get(a, ()) if b in idx and b != a]}
     return {"posts": len(posts), "authors": len(eng), "sampled": len(sample), "clusters": len(g),
-            "largest_share": round(g[0] / len(sample), 2) if g else None, "audience": audience, "big_accounts": big}
+            "largest_share": round(g[0] / len(sample), 2) if g else None, "audience": audience, "big_accounts": big,
+            "graph": json.dumps(graph)}
 
 
 def run(session):

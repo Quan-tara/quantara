@@ -184,7 +184,7 @@ def record(session, rows, now=None):
         a["top"].sort(key=lambda x: -x[2])
         before = status(session, k, now)             # status from history, before this tick
         session.add(ThemeTick(ts=now, theme=k, strength=round(a["strength"], 1), stories=a["stories"],
-                              brands=json.dumps(a["brands"]), top=json.dumps(a["top"][:5])))
+                              brands=json.dumps(a["brands"]), top=json.dumps(a["top"][:10])))
         after = _judge(session, k, a, now)
         states[k] = after
         if after["status"] in ("rising", "back") and before["status"] not in ("rising", "back"):

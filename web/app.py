@@ -1530,6 +1530,17 @@ def api_beliefs_report():
         session.close()
 
 
+@app.get("/api/news-history/results")
+def api_news_history_results():
+    """3 years of past trouble stories per brand (GDELT): tip rates by definition and what followed for the share."""
+    from engine.news_history import results
+    session = SessionLocal()
+    try:
+        return results(session)
+    finally:
+        session.close()
+
+
 @app.get("/api/test/status")
 def api_test_status():
     """Every test: cases now, cases needed, pace, and the date it will have enough at that pace."""

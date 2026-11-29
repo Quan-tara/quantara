@@ -192,6 +192,11 @@ def record(session, rows, now=None, ask=None):
     except Exception:
         pass
     if not todo:
+        try:
+            tick(session, now)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ narrative epidemic: {e}")
         return 0
     if ask is None:
         from engine.narratives import ask_json as ask
@@ -252,6 +257,11 @@ def record(session, rows, now=None, ask=None):
     if done:
         session.commit()
         print(f"💭 narratives: {done} stor{'y' if done == 1 else 'ies'} read")
+    try:
+        tick(session, now)
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ narrative epidemic: {e}")
     return done
 
 
@@ -303,7 +313,7 @@ def _summary(session, b, now, links=None):
             "stories": len(links), "brands": brands[:20], "brand_count": len(brands),
             "last_3d": d3, "prev_3d": p3, "trend": "new" if b.first_ts >= now - 3 * 86400 else
             ("growing" if d3 > p3 * 1.3 and d3 >= 2 else "fading" if d3 < p3 * 0.7 else "steady"),
-            "per_day_14d": days,
+            "per_day_14d": days, "epidemic": epidemic(days), "exposed": (latest_tick(session, b.id) or {}).get("exposed", []),
             "variants": [{"text": l.variant, "brand": l.brand, "ts": l.ts} for l in links if l.variant][:8],
             "carriers": [{"sid": l.sid, "title": l.title, "brand": l.brand, "ts": l.ts} for l in links[:12]]}
 
@@ -373,3 +383,144 @@ def detach(session, sid):
     l.belief_id, l.variant = None, None
     session.commit()
     return {"detached": sid}
+
+
+# ═════════════════════════ PHASE B (29 Nov 2026): the narrative epidemic — RECORDED ONLY ═════════════════════════
+# Shiller's epidemic on the narrative, not on one story: how fast it is caught (growth, R), how fast it is forgotten
+# (half-life), whether it jumps to new brands, and which brands are EXPOSED (in the same theme, not hit yet).
+# Every TICK_EVERY_S a snapshot per live narrative is stored, so after 5 Dec we can test whether "exposed" really
+# predicted the next brand (report()). Nothing here changes listing, bets, prices or the index.
+import math
+
+TICK_EVERY_S = 6 * 3600
+EXPOSED_N = 6
+FAMILY_THEME = {"prices": "greedflation", "shrinkflation": "greedflation", "safety": "safety", "boycott": "culture",
+                "workers": "workers", "health": "ingredients", "service": "fees"}
+
+
+class BeliefTick(Base):
+    __tablename__ = "belief_ticks"
+
+    id          = Column(Integer, primary_key=True, autoincrement=True)
+    belief_id   = Column(Integer, nullable=False, index=True)
+    ts          = Column(Float, nullable=False, index=True)
+    stories     = Column(Integer, nullable=True)
+    stories_7d  = Column(Integer, nullable=True)
+    brands      = Column(String(600), nullable=True)      # JSON list of carrier brands so far
+    new_brands  = Column(Integer, nullable=True)          # brands reached for the first time in the last 7 days
+    r           = Column(Float, nullable=True)
+    growth      = Column(Float, nullable=True)            # per day, from a log-linear fit of the last 7 days
+    exposed     = Column(String(600), nullable=True)      # JSON list: brands in the same theme, not hit yet
+
+
+def epidemic(per_day):
+    """per_day: carriers per day, oldest first (14 values). Growth per day from a log-linear fit over the last 7 days,
+    doubling time or half-life in days, R = last 3 days / the 3 days before, the peak day."""
+    last7 = per_day[-7:]
+    xs, ys = list(range(len(last7))), [math.log(v + 0.5) for v in last7]
+    n = len(xs)
+    mx, my = sum(xs) / n, sum(ys) / n
+    var = sum((x - mx) ** 2 for x in xs)
+    slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / var if var else 0.0
+    growth = round(math.exp(slope) - 1, 3)                 # +0.25 = 25% more carriers per day
+    d3, p3 = sum(per_day[-3:]), sum(per_day[-6:-3])
+    r = round((d3 + 0.5) / (p3 + 0.5), 2)
+    peak_i = max(range(len(per_day)), key=lambda i: per_day[i]) if any(per_day) else None
+    out = {"growth_per_day": growth, "r": r, "phase": "spreading" if growth > 0.05 and d3 >= 2 else
+           "fading" if growth < -0.05 else "steady" if d3 else "dormant",
+           "peak_days_ago": (len(per_day) - 1 - peak_i) if peak_i is not None else None}
+    if slope > 0.01:
+        out["doubling_days"] = round(math.log(2) / slope, 1)
+    elif slope < -0.01:
+        out["half_life_days"] = round(math.log(2) / -slope, 1)
+    return out
+
+
+def _theme_brands(session, now, days=14, per_day=4):
+    """{theme: {brand: stories}} from the theme history, sampled a few readings a day (keeps database reads small)."""
+    from db.models import ThemeTick
+    tss = sorted({t for (t,) in session.query(ThemeTick.ts).filter(ThemeTick.ts >= now - days * 86400).all()})
+    keep, last = [], None
+    for t in tss:
+        if last is None or t - last >= 86400 / per_day:
+            keep.append(t)
+            last = t
+    out = {}
+    if not keep:
+        return out
+    seen = set()
+    for i in range(0, len(keep), 50):
+        for ts, theme, top in session.query(ThemeTick.ts, ThemeTick.theme, ThemeTick.top).filter(ThemeTick.ts.in_(keep[i:i + 50])).all():
+            for item in json.loads(top or "[]"):
+                sid, b = item[1], (item[3] if len(item) > 3 else "") or ""
+                if sid and b and (theme, sid) not in seen:
+                    seen.add((theme, sid))
+                    out.setdefault(theme, {})
+                    out[theme][b] = out[theme].get(b, 0) + 1
+    return out
+
+
+def exposed_brands(carriers, family, theme_brands):
+    """Brands in the narrative's theme that it has not reached yet, most-covered first."""
+    pool = theme_brands.get(FAMILY_THEME.get(family or "", ""), {})
+    have = {c.lower() for c in carriers}
+    return [b for b, _ in sorted(pool.items(), key=lambda x: (-x[1], x[0])) if b.lower() not in have][:EXPOSED_N]
+
+
+def tick(session, now=None):
+    """Snapshot of every live narrative every TICK_EVERY_S. Returns how many were stored."""
+    now = now or time.time()
+    last = session.query(func.max(BeliefTick.ts)).scalar()
+    if last and now - last < TICK_EVERY_S - 300:
+        return 0
+    tb = _theme_brands(session, now)
+    n = 0
+    for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - 14 * 86400).all():
+        s = _summary(session, b, now)
+        ep = epidemic(s["per_day_14d"])
+        ids = _ids_into(session, b.id)
+        firsts = {}
+        for br, ts in session.query(BeliefLink.brand, BeliefLink.ts).filter(BeliefLink.belief_id.in_(ids)).all():
+            if br:
+                firsts[br.lower()] = min(firsts.get(br.lower(), ts), ts)
+        session.add(BeliefTick(belief_id=b.id, ts=now, stories=s["stories"], stories_7d=sum(s["per_day_14d"][-7:]),
+                               brands=json.dumps(s["brands"])[:600], r=ep["r"], growth=ep["growth_per_day"],
+                               new_brands=sum(1 for t in firsts.values() if t >= now - 7 * 86400),
+                               exposed=json.dumps(exposed_brands(s["brands"], b.family, tb))[:600]))
+        n += 1
+    if n:
+        session.commit()
+        print(f"🦠 narrative epidemic: {n} narratives measured")
+    return n
+
+
+def latest_tick(session, bid):
+    t = session.query(BeliefTick).filter(BeliefTick.belief_id == bid).order_by(BeliefTick.ts.desc()).first()
+    if not t:
+        return None
+    return {"ts": t.ts, "exposed": json.loads(t.exposed or "[]"), "new_brands_7d": t.new_brands}
+
+
+def report(session, now=None, window_days=7):
+    """Did 'exposed' predict the next brand? For snapshots older than the window: of the brands the narrative reached
+    for the first time within the window, how many had been named as exposed."""
+    now = now or time.time()
+    ticks = session.query(BeliefTick).filter(BeliefTick.ts <= now - window_days * 86400).all()
+    named = hit = joined = joined_named = 0
+    for t in ticks:
+        ids = _ids_into(session, t.belief_id)
+        before = {b.lower() for b in json.loads(t.brands or "[]")}
+        new = set()
+        for br, ts in session.query(BeliefLink.brand, BeliefLink.ts).filter(BeliefLink.belief_id.in_(ids)).all():
+            if br and t.ts < ts <= t.ts + window_days * 86400 and br.lower() not in before:
+                new.add(br.lower())
+        ex = {b.lower() for b in json.loads(t.exposed or "[]")}
+        named += len(ex)
+        hit += len(ex & new)
+        joined += len(new)
+        joined_named += len(new & ex)
+    return {"snapshots": len(ticks), "exposed_named": named, "exposed_hit": hit,
+            "hit_rate": round(hit / named, 3) if named else None, "brands_joined": joined,
+            "joined_that_we_named": round(joined_named / joined, 3) if joined else None,
+            "note": "Recorded only. 'hit_rate' = share of exposed brands the narrative reached within "
+                    f"{window_days} days; 'joined_that_we_named' = share of new brands we had named. Read after a few weeks."}

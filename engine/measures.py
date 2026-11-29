@@ -90,6 +90,12 @@ def record_point(session, sid, brand, outlets, new_12h, articles, score, listed,
     resp = session.query(CompanyResponse).filter(CompanyResponse.sid == sid).count()
     session.add(StoryTimeline(sid=sid, ts=now, brand=brand, outlets=outlets, new_12h=new_12h, articles=articles,
                               score=score, posts=posts, videos=videos, responses=resp, listed=bool(listed)))
+    try:                                          # tipping, the scientific version (recorded only)
+        from engine.transitions import record as _transition
+        session.flush()
+        _transition(session, sid, now)
+    except Exception as e:
+        print(f"⚠️ transition check {sid}: {e}")
     return True
 
 
@@ -160,6 +166,11 @@ def for_story(session, sid):
           for b in session.query(StoryBridges).filter(StoryBridges.sid == sid, StoryBridges.status == "OK")
           .order_by(StoryBridges.ts).all()]
     first = pts[0]["ts"] if pts else None
-    return {"timeline": pts, "early_warning": early_warning(pts), "responses": resp,
+    try:
+        from engine.transitions import for_story as _tr
+        tr = _tr(session, sid)
+    except Exception:
+        tr = None
+    return {"timeline": pts, "early_warning": early_warning(pts), "responses": resp, "transition": tr,
             "first_response_h": round((resp[0]["ts"] - first) / 3600, 1) if resp and first else None,
             "bridges": br}

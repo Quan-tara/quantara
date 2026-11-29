@@ -514,6 +514,11 @@ def update_listings(stories, session, now=None, arena="food"):
             list_new(session, now, room, arena)
         except Exception as e:
             print(f"⚠️ social-first listing error: {e}")
+        try:                                      # 29 Nov 2026: old 🔥 listings the current rule would not make
+            recheck_tip(session, now, arena)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ tip recheck error: {e}")
         try:                                      # 28 Nov 2026: viral stories that turned into trouble
             from engine.viral import escalate as _viral_escalate
             _viral_escalate(session, stories, now, arena)
@@ -601,6 +606,44 @@ def confirm_cave(sid, moderator_id, caved):
         return {"sid": sid, "caved": bool(caved)}
     finally:
         session.close()
+
+
+TIP_GATE_V = 2      # bump when the 🔥 listing rule gets stricter: listings made under an older rule are re-checked once
+
+
+def recheck_tip(session, now, arena=None):
+    """🔥 'Will it tip?' listings made under an older, looser rule that the current rule would not make are delisted
+    (bets refunded) — once per story. Skips stories that already tipped, Bluesky-origin and escalated stories
+    (they are listed by their own rules), and viral stories (engine/viral.recheck)."""
+    from engine.tipping import tip_gate
+    q = session.query(Narrative).filter(Narrative.status == "LISTED")
+    if arena:
+        q = _arena_filter(q, arena)
+    n_done = 0
+    for n in q.all():
+        snap = json.loads(n.snapshot or "{}")
+        b = snap.get("bet") or {}
+        if b.get("kind") != "tip" or b.get("viral") or b.get("tipped") or b.get("gate_v", 1) >= TIP_GATE_V:
+            continue
+        if snap.get("origin") in ("social", "bluesky", "escalated") or snap.get("follows") or b.get("escalated_from"):
+            b["gate_v"] = TIP_GATE_V
+            n.snapshot = json.dumps(snap)
+            continue
+        t = snap.get("listed_title") or n.title or ""
+        ok, why = tip_gate(t, [], b.get("company") or snap.get("company"))
+        if ok:
+            b["gate_v"] = TIP_GATE_V
+            n.snapshot = json.dumps(snap)
+            continue
+        n.status, n.closed_at = "DELISTED", now
+        snap["delisted"] = {"at": now, "why": f"not trouble for the brand under the current rule ({why})"}
+        n.snapshot = json.dumps(snap)
+        _settle(session, n.sid, refund=True)
+        n_done += 1
+        print(f"🧹 Story delisted (stricter rule)  {n.sid}  {t[:70]}  — {why}")
+    if n_done:
+        session.flush()
+    return n_done
 
 
 def delist(sid, moderator_id, reason=None):

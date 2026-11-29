@@ -573,6 +573,11 @@ def collect_all_arenas():
         _narrative_life()
     except Exception as e:
         print(f"❌ narrative behaviour/history error: {e}")
+    try:                                         # 29 Nov 2026: emotion curves per narrative (Bluesky, every 6 h)
+        from engine.emotion import run as _emotion
+        _emotion()
+    except Exception as e:
+        print(f"❌ emotion error: {e}")
     try:                                         # 29 Nov 2026: from real damage back to what we had read (once a day)
         from engine.miss_audit import run as _miss_check
         _miss_check()

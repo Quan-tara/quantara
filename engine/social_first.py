@@ -15,6 +15,10 @@ A food brand that SURGES on Bluesky with real complaints is now listed too, with
            (it is already "beyond the news" by definition: it started there). Matching news stories about
            the brand are absorbed into it each run, so its outlet count grows as the press picks it up.
   faded    the days run out first.
+29 Nov 2026 — tighter door: a surge is listed only when the posts are about ONE SPECIFIC THING that happened with
+the brand (an incident, a decision, a product or price change, a scandal), read by AI from the latest posts. Memes
+("Ma'am, this is a Denny's"), jokes, the brand named in someone's list of brands to avoid, or general dislike are
+not listed. No AI answer → not listed (better an empty slot than noise).
 """
 
 import hashlib
@@ -90,7 +94,32 @@ def recently_listed(session, brand, now, arena="everyday"):
     return False
 
 
-def list_new(session, now, room, arena="everyday"):
+_SPECIFIC = """Recent Bluesky posts mentioning the food & drink brand "{brand}" surged. Are most of the complaining posts
+about ONE SPECIFIC THING that happened with this brand — an incident, a company decision, a product or price change,
+a scandal, a safety problem, how a customer or worker was treated? Or is it general chatter — memes and jokes, the
+brand named in a list of brands people avoid, general dislike, unrelated news?
+Posts:
+{posts}
+Answer JSON only: {{"specific": true, "what": "one short line: what happened, or why it is chatter"}}"""
+
+
+def specific(brand, texts, ask=None):
+    """(ok, what) — do the posts describe one specific thing that happened with the brand?"""
+    if not texts:
+        return False, "no posts to read"
+    if ask is None:
+        from engine.narratives import ask_json as ask
+    posts = "\n".join(f"{i + 1}. {t.replace(chr(10), ' ')[:220]}" for i, t in enumerate(texts[:25]))
+    try:
+        res = ask(_SPECIFIC.format(brand=brand, posts=posts), max_tokens=60)
+    except Exception:
+        res = None
+    if not isinstance(res, dict) or "specific" not in res:
+        return False, "AI not available"
+    return bool(res.get("specific")), str(res.get("what") or "")[:160]
+
+
+def list_new(session, now, room, arena="everyday", ask=None, search=None):
     """List social-first stories; returns how many places were used."""
     from db.models import Narrative, NarrativePoint
     from engine.tipping import rule as tip_rule
@@ -100,6 +129,19 @@ def list_new(session, now, room, arena="everyday"):
             break
         if recently_listed(session, c["brand"], now, arena):
             continue
+        try:                                     # 29 Nov 2026: only a surge about one specific thing is listed
+            if search is None:
+                from engine.social import search as search_
+            else:
+                search_ = search
+            texts = search_(f'"{c["brand"]}"', hours=6).get("texts") or []
+        except Exception:
+            texts = [(c.get("top_post") or {}).get("text") or ""] if isinstance(c.get("top_post"), dict) else []
+        ok, what = specific(shown(c["brand"]), [t for t in texts if t], ask)
+        if not ok:
+            print(f"🚪 Bluesky surge not listed  {shown(c['brand'])}: {what}")
+            continue
+        c["about"] = what
         sid = _sid(c["brand"], now)
         if session.query(Narrative).filter(Narrative.sid == sid).first():
             continue
@@ -108,7 +150,7 @@ def list_new(session, now, room, arena="everyday"):
         tp = c.get("top_post") or {}
         url = (tp.get("url") if isinstance(tp, dict) else None) or f"https://bsky.app/search?q={c['brand'].replace(' ', '+')}"
         social = {"posts": c["posts"], "x": c["x"], "complaints": c["complaints"], "words": c.get("words") or [],
-                  "top_post": tp if isinstance(tp, dict) else None, "at": c["ts"]}
+                  "top_post": tp if isinstance(tp, dict) else None, "at": c["ts"], "about": c.get("about")}
         bet = {"kind": "tip", "company": shown(c["brand"]), "start": 0, "target": int(rl["outlets"]),
                "rule": {"outlets": rl["outlets"], "growth": rl["growth"], "days": rl["days"], "rate": rl.get("rate"),
                         "provisional": rl["provisional"]},

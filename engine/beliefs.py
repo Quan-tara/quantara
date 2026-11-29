@@ -323,7 +323,7 @@ def _summary(session, b, now, links=None):
             "stories": len(links), "brands": brands[:20], "brand_count": len(brands),
             "last_3d": d3, "prev_3d": p3, "trend": "new" if b.first_ts >= now - 3 * 86400 else
             ("growing" if d3 > p3 * 1.3 and d3 >= 2 else "fading" if d3 < p3 * 0.7 else "steady"),
-            "per_day_14d": days, "epidemic": epidemic(days), "life": _life(session, ids), "exposed": (latest_tick(session, b.id) or {}).get("exposed", []),
+            "per_day_14d": days, "epidemic": epidemic(days), "life": _life(session, ids), "emotion": _emotion(session, ids), "exposed": (latest_tick(session, b.id) or {}).get("exposed", []),
             "variants": [{"text": l.variant, "brand": l.brand, "ts": l.ts} for l in links if l.variant][:8],
             "carriers": [{"sid": l.sid, "title": l.title, "brand": l.brand, "ts": l.ts} for l in links[:12]]}
 
@@ -335,6 +335,15 @@ def _life(session, ids):
         return for_belief(session, ids)
     except Exception:
         return {}
+
+
+def _emotion(session, ids):
+    """Emotion curve of the narrative (engine/emotion)."""
+    try:
+        from engine.emotion import for_belief
+        return for_belief(session, ids)
+    except Exception:
+        return None
 
 
 def board(session, days=14, now=None):

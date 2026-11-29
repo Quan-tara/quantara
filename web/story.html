@@ -180,6 +180,19 @@ main { max-width: 1240px; margin: 0 auto; padding-top: 18px; display: grid; gap:
 .li .m { font-family: var(--mono); font-size: 10px; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap }
 .outlets { display: flex; flex-wrap: wrap; gap: 5px; padding: 12px 14px }
 .note { padding: 12px 14px; font-size: 12px; color: var(--muted); line-height: 1.6 }
+.mk { padding: 12px 14px 0; display: grid; gap: 12px }
+.mk-fam { display: grid; gap: 3px } .mk-big { font-size: 18px; font-weight: 700 } .mk-sub { font-size: 12px; color: var(--muted); line-height: 1.5 }
+.mk-els { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 6px }
+.mk-el { border: 1px solid var(--border); border-radius: 6px; padding: 7px 9px; font-size: 13px; font-weight: 600; color: var(--dim) }
+.mk-el i { display: block; font-style: normal; font-weight: 400; font-size: 11px; color: var(--dim) }
+.mk-el.on { color: var(--text); border-color: var(--amber); background: rgba(255,179,0,.08) } .mk-el.on i { color: var(--muted) }
+.mk-emo { display: grid; gap: 5px } .mk-emo div { display: grid; grid-template-columns: 62px 1fr 28px; align-items: center; gap: 8px; font-size: 12px; color: var(--muted) }
+.mk-emo div::before { content: ""; grid-column: 2; grid-row: 1; height: 8px; border-radius: 4px; background: var(--s3) }
+.mk-emo b { grid-column: 2; grid-row: 1; height: 8px; border-radius: 4px; background: var(--red) } .mk-emo em { font-style: normal; font-family: var(--mono); text-align: right }
+.mk-stages { display: grid; grid-template-columns: repeat(4, 1fr); gap: 3px }
+.mk-stages span { font-family: var(--mono); font-size: 10px; text-align: center; padding: 6px 2px; background: var(--s3); color: var(--dim); border-radius: 3px }
+.mk-stages span.on { background: rgba(255,61,90,.25); color: var(--text) } .mk-stages span.cur { background: var(--red); color: #fff; font-weight: 700 }
+.mk-epi { font-size: 12px; color: var(--muted); line-height: 1.7 } .mk-epi b { color: var(--text) }
 .note b { color: var(--text) }
 .side { display: grid; gap: 18px; min-width: 0 }
 /* trading */
@@ -1066,6 +1079,7 @@ async function story(sid) {
         ${IS_MOD ? spreadHtml(d) : ""}
         ${IS_MOD ? breakdownHtml(d) : ""}
         ${d.status === "WATCHING" || d.status === "DELISTED" ? "" : `<section class="panel" id="dc"></section>`}
+        ${d.status === "WATCHING" ? "" : `<section class="panel" id="makeup" hidden></section>`}
         ${d.status === "WATCHING" ? "" : `<section class="panel" id="spread"></section>`}
         <section class="panel">
           <div class="ph"><span class="lbl">Coverage</span><span class="tag">${d.articles.length}</span></div>
@@ -1098,6 +1112,44 @@ async function story(sid) {
   if (d.status !== "WATCHING") { loadMarket(d.sid); loadComments(d.sid); }
   if (IS_MOD) { loadBuzz(d.sid); loadMeasures(d.sid); }
   loadSpread(d.sid);
+  loadMakeup(d.sid);
+}
+// ── What kind of story: Shiller's narrative economics, measured (recorded only) ──
+async function loadMakeup(sid) {
+  const el = document.getElementById("makeup");
+  if (!el) return;
+  let m;
+  try { const r = await fetch(`/api/story/${encodeURIComponent(sid)}/makeup`); if (!r.ok) return; m = await r.json(); } catch (e) { return; }
+  const ep = m.epidemic || {};
+  if (!m.labelled && !(ep.talk || ep.news)) return;
+  const day = t => new Date(t * 1000).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  let h = `<div class="ph"><span class="lbl">What kind of story</span><span class="tag">narrative</span></div><div class="mk">`;
+  if (m.labelled) {
+    const n = m.now, rc = m.recurrence || {};
+    const nth = rc.earlier_180d + 1, ord = nth % 10 === 1 && nth !== 11 ? "st" : nth % 10 === 2 && nth !== 12 ? "nd" : nth % 10 === 3 && nth !== 13 ? "rd" : "th";
+    const last = (rc.last || [])[0];
+    h += `<div class="mk-fam"><span class="mk-big">${esc(n.family_label)}</span>
+      <span class="mk-sub">${rc.earlier_180d ? `the ${nth}${ord} story of this kind in 6 months${last ? ` · last one ${rc.days_since_last} days earlier: <a href="/story/${encodeURIComponent(last.sid)}">${esc(last.title)}</a> — <b>${esc(last.result)}</b>` : ""}`
+        : "the first story of this kind since we started reading them"}</span></div>
+      <div class="mk-els">
+        <span class="mk-el ${n.face ? "on" : ""}">${n.face ? "A face" : "No face"}<i>a person at the centre</i></span>
+        <span class="mk-el ${n.villain ? "on" : ""}">${n.villain ? "A villain" : "No villain"}<i>a company blamed for a choice</i></span>
+        <span class="mk-el ${n.identity ? "on" : ""}">${n.identity ? "Identity: " + esc(n.identity) : "No identity hook"}<i>a group takes it personally</i></span>
+        <span class="mk-el ${n.moral && n.moral !== "none" ? "on" : ""}">${n.moral && n.moral !== "none" ? "Moral: " + esc(n.moral) : "No moral frame"}<i>right vs wrong</i></span>
+      </div>
+      <div class="mk-emo">${[["anger", "Anger"], ["disgust", "Disgust"], ["fear", "Fear"]].map(([k, l]) =>
+        `<div><span>${l}</span><b style="width:${Math.round((n[k] || 0) * 100)}%"></b><em>${n[k] == null ? "–" : Math.round(n[k] * 100)}</em></div>`).join("")}</div>
+      <div class="mk-stages">${["Complaint", "Moral story", "Identity story", "Call to action"].map((l, i) =>
+        `<span class="${i + 1 <= n.stage_n ? "on" : ""} ${i + 1 === n.stage_n ? "cur" : ""}">${l}</span>`).join("")}</div>
+      ${(m.mutations || []).length ? `<div class="note" style="padding:4px 0 0">${m.mutations.map(x => `${x.up ? "▲" : "▼"} ${esc(x.from)} → <b>${esc(x.to)}</b> · ${day(x.ts)}`).join("<br>")}</div>` : ""}`;
+  }
+  const tl = ep.talk, nw = ep.news;
+  const epi = (x, what) => !x ? "" : `<div>${what}: ${x.growth_12h ? `grew <b>×${x.growth_12h}</b> every 12 h while rising, ` : ""}peaked ${day(x.peak_ts)}
+    ${x.half_life_h != null ? `· <b>half forgotten after ${x.half_life_h} h</b>` : x.now < x.peak ? "· fading, still above half its peak" : "· still at its peak"}</div>`;
+  if (tl || nw) h += `<div class="mk-epi">${epi(tl, "People talking")}${epi(nw, "New coverage")}</div>`;
+  h += `</div><div class="note">Robert Shiller's narrative economics, measured: what kind of story it is, how it is told and how fast it is caught and forgotten.
+    Read by AI from the headlines and people's posts every 12 hours. Recorded to test which of these predict a tip — it does not change the bet.</div>`;
+  el.innerHTML = h; el.hidden = false;
 }
 // ── phase 2 measurements (moderators, recorded only) ──
 // ── How it spread: outlets (originals → reprints) and the people posting about it, played back in time ──

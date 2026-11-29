@@ -23,44 +23,55 @@ a { color: var(--accent) }
 @media (max-width: 860px) { .wrap { grid-template-columns: minmax(0, 1fr) } }
 .panel { background: var(--s1); border: 1px solid var(--border); border-radius: 10px; padding: 14px; min-width: 0 }
 .lead { color: var(--muted); font-size: 14px; line-height: 1.5; max-width: 75ch; margin: 0 0 10px }
-svg { width: 100%; height: 560px; display: block; background: var(--bg); border: 1px solid var(--border); border-radius: 8px }
-.ctl { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 10px }
-.ctl input[type=range] { flex: 1; min-width: 160px }
-button { background: var(--s2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px;
-         font-family: var(--mono); font-size: 12px; cursor: pointer }
+svg#g { width: 100%; height: 600px; display: block; background: radial-gradient(ellipse at center, #141b2c 0%, var(--bg) 75%);
+        border: 1px solid var(--border); border-radius: 8px }
+.ctl { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 10px }
 select { background: var(--s2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 5px 8px; font-family: var(--mono); font-size: 12px }
 .mono { font-family: var(--mono); font-size: 11px; color: var(--muted) }
+.live { font-family: var(--mono); font-size: 12px; color: var(--green); display: inline-flex; align-items: center; gap: 6px }
+.live::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--green); animation: blink 1.6s ease-in-out infinite }
+@keyframes blink { 50% { opacity: .25 } }
 .legend { display: flex; flex-wrap: wrap; gap: 8px 14px; font-size: 12px; color: var(--muted); margin-top: 10px }
 .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px }
 h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 8px; font-family: var(--mono) }
 .item { padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; line-height: 1.4 }
 .item:first-of-type { border-top: 0 }
+.badge { font-family: var(--mono); font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 4px; margin-left: 4px }
+.b-new { background: var(--green); color: #04220f }
+.b-up { color: var(--amber) }
 .tip { position: fixed; pointer-events: none; background: var(--s2); border: 1px solid var(--border); border-radius: 6px;
        padding: 6px 8px; font-size: 12px; max-width: 300px; display: none; z-index: 5 }
 .empty { color: var(--muted); font-size: 13px; padding: 20px 0 }
+/* a node that is growing (or just appeared) sends out rings */
+.ring { fill: none; stroke-width: 2; opacity: 0; transform-box: fill-box; transform-origin: center; pointer-events: none }
+.grow .ring { animation: ping 1.8s ease-out infinite }
+@keyframes ping { 0% { transform: scale(1); opacity: .9 } 100% { transform: scale(2.4); opacity: 0 } }
+@media (prefers-reduced-motion: reduce) { .grow .ring, .live::before { animation: none } }
 </style>
 
 <div class="top"><h1>Constellations of stories</h1><a href="/stories">← back to the stories</a></div>
 <div class="wrap">
   <div class="panel">
     <p class="lead">Big shifts rarely come from one story. They come from clusters of overlapping stories that reinforce each other.
-      Here every story that counts in the Food Reputation Index is linked to its <b>theme</b> and its <b>brand</b>; brands named in the same headline are linked to each other.
-      Press play to watch the last days: themes swell, stories appear and fade, brands get pulled in.</p>
-    <svg id="g" role="img" aria-label="Network of themes, brands and stories"></svg>
+      Every story that counts in the Food Reputation Index is linked to its <b>theme</b> and its <b>brand</b>. The picture is live:
+      new stories appear as they are picked up, nodes swell and glow stronger as a story or theme gains weight, and stories that lose
+      attention fade into the background. Rings mean <b>growing right now</b>.</p>
+    <svg id="g" role="img" aria-label="Live network of themes, brands and stories"></svg>
     <div class="ctl">
-      <button id="play">▶ PLAY</button>
-      <input type="range" id="t" min="0" max="0" value="0">
-      <select id="days"><option value="3">3 days</option><option value="7" selected>7 days</option><option value="14">14 days</option></select>
+      <span class="live" id="live">LIVE</span>
       <span class="mono" id="when"></span>
+      <span style="flex:1"></span>
+      <label class="mono">keep faded stories for
+        <select id="days"><option value="3" selected>3 days</option><option value="7">7 days</option><option value="14">14 days</option></select></label>
     </div>
     <div class="legend" id="legend"></div>
   </div>
   <div class="panel">
-    <h2>Spillover</h2>
+    <h2>Right now</h2>
+    <div id="now"><div class="empty">Loading…</div></div>
+    <h2 style="margin-top:18px">Spillover</h2>
     <div class="lead" style="font-size:13px">A brand that joins a theme while another brand is already in it — trouble travelling across the industry.</div>
     <div id="spill"><div class="empty">Loading…</div></div>
-    <h2 style="margin-top:18px">Right now</h2>
-    <div id="now"><div class="empty">Loading…</div></div>
   </div>
 </div>
 <div class="tip" id="tip"></div>
@@ -68,97 +79,210 @@ h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: v
 <script>
 const COLORS = { safety: "#ff3d5a", greedflation: "#ffb300", workers: "#00e676", ingredients: "#b388ff", fees: "#4dd0e1",
                  culture: "#ff7ab6", automation: "#00c8f0" };
+const DARK = "#1a2236", BRAND = "#f8faff", OTHER = "#7a95b8";
+const POLL_MS = 120000;               // the theme world is re-measured hourly; the server caches 10 min
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const when = t => new Date(t * 1000).toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
-let timer = null;
+const clamp = x => Math.max(0, Math.min(1, x));
+const themeKey = id => id.slice(2);
 
-async function load(days) {
-  const svg = d3.select("#g"); svg.selectAll("*").remove();
-  let D;
-  try { D = await (await fetch(`/api/network/constellation?days=${days}`)).json(); }
+const svg = d3.select("#g");
+const W = () => svg.node().clientWidth || 800, H = 600;
+const gL = svg.append("g"), gN = svg.append("g"), gT = svg.append("g");
+const tip = document.getElementById("tip");
+
+let D = null, cur = -1, timer = null, poll = null;
+const NODES = new Map();              // id → persistent node object (keeps its position between updates)
+let LINKS = [];
+
+const sim = d3.forceSimulation().alphaDecay(0.03).velocityDecay(0.4).alphaTarget(0.012)   // never fully still: it breathes
+  .force("link", d3.forceLink().id(d => d.id).distance(l => l.kind === "theme" ? 85 : l.kind === "co" ? 70 : 38)
+                                                .strength(l => l.kind === "theme" ? 0.3 : 0.55))
+  .force("charge", d3.forceManyBody().strength(d => d.kind === "theme" ? -520 : d.kind === "brand" ? -170 : -45))
+  .force("x", d3.forceX(d => d.hx ?? W() / 2).strength(d => d.kind === "theme" ? 0.12 : 0.02))
+  .force("y", d3.forceY(d => d.hy ?? H / 2).strength(d => d.kind === "theme" ? 0.12 : 0.03))
+  .force("collide", d3.forceCollide(d => (d.r || 6) + 4));
+
+function baseColor(n) {
+  if (n.kind === "theme") return COLORS[themeKey(n.id)] || OTHER;
+  if (n.kind === "brand") return BRAND;
+  return COLORS[n.theme] || OTHER;
+}
+// more weight → bigger and stronger colour (from almost background to the full theme colour)
+const fill = n => d3.interpolateRgb(DARK, baseColor(n))(n.past ? 0.25 : 0.3 + 0.7 * clamp(n.t || 0));
+
+function setup(data) {
+  D = data; NODES.clear();
+  const ths = data.nodes.filter(n => n.kind === "theme");
+  ths.forEach((t, i) => {               // themes keep a home spot on a circle, so the picture stays readable
+    const a = (i / Math.max(1, ths.length)) * 2 * Math.PI - Math.PI / 2;
+    t.hx = W() / 2 + Math.cos(a) * Math.min(W(), H) * 0.32; t.hy = H / 2 + Math.sin(a) * H * 0.32;
+  });
+  data.nodes.forEach(n => NODES.set(n.id, { ...n, x: n.hx, y: n.hy }));
+  const first = {};
+  data.links.forEach(l => { if (l.kind === "theme" && !first[l.source]) first[l.source] = themeKey(l.target); });
+  NODES.forEach(n => { if (n.kind === "story") n.theme = first[n.id]; });
+  LINKS = data.links.filter(l => NODES.has(l.source) && NODES.has(l.target))
+                    .map(l => ({ ...l, key: l.source + ">" + l.target, s: NODES.get(l.source), d: NODES.get(l.target) }));
+}
+
+function frameState(i) {
+  const f = D.frames[i], prev = D.frames[Math.max(0, i - 1)];
+  const seen = new Set();
+  D.frames.slice(0, i + 1).forEach(fr => Object.keys(fr.stories).forEach(s => seen.add(s)));
+  const sw = Object.values(f.stories).sort((a, b) => a - b), sRef = sw[Math.floor(sw.length * 0.9)] || 1;
+  const tRef = Math.max(1, ...Object.values(f.themes));
+  NODES.forEach(n => {
+    if (n.kind === "theme") {
+      n.w = f.themes[themeKey(n.id)] || 0; n.pw = prev.themes[themeKey(n.id)] || 0;
+      n.t = n.w / tRef; n.on = true; n.r = 10 + Math.min(38, Math.sqrt(n.w) * 3);
+    } else if (n.kind === "story") {
+      n.w = f.stories[n.sid] || 0; n.pw = prev.stories[n.sid] || 0;
+      n.on = n.w > 0; n.past = !n.on && seen.has(n.sid); n.isNew = n.on && !(n.sid in prev.stories) && i > 0;
+      n.t = n.w / sRef; n.r = n.on ? 4 + Math.min(14, Math.sqrt(n.w) * 1.7) : 3;
+    }
+  });
+  const brandW = {};
+  LINKS.forEach(l => { if (l.kind === "brand") (brandW[l.d.id] = brandW[l.d.id] || []).push(l.s); });
+  const bmax = Math.max(1, ...Object.values(brandW).map(a => a.reduce((s, x) => s + (x.on ? x.w : 0), 0)));
+  NODES.forEach(b => {
+    if (b.kind !== "brand") return;
+    const mine = brandW[b.id] || [];
+    b.w = mine.reduce((s, x) => s + (x.on ? x.w : 0), 0); b.pw = mine.reduce((s, x) => s + (x.pw || 0), 0);
+    b.on = b.w > 0; b.past = !b.on && mine.some(x => x.past); b.t = b.w / bmax; b.r = 6 + Math.min(18, Math.sqrt(b.w) * 2);
+  });
+  NODES.forEach(n => { n.grow = n.on && (n.isNew || n.w > n.pw * 1.15 + 0.05); });
+  return f;
+}
+
+function render(i, dur) {
+  const f = frameState(i);
+  const vis = [...NODES.values()].filter(n => n.kind === "theme" || n.on || n.past);
+  vis.forEach(n => {                    // a new node is born next to its theme (or brand)
+    if (n.x == null) {
+      const home = n.kind === "story" ? NODES.get("t:" + n.theme) : null;
+      n.x = (home?.x ?? W() / 2) + (Math.random() - 0.5) * 30; n.y = (home?.y ?? H / 2) + (Math.random() - 0.5) * 30;
+      n.born = f.ts;
+    }
+  });
+  const ids = new Set(vis.map(n => n.id));
+  const links = LINKS.filter(l => ids.has(l.s.id) && ids.has(l.d.id));
+  links.forEach(l => { l.source = l.s; l.target = l.d; });
+  sim.nodes(vis); sim.force("link").links(links); sim.alpha(Math.max(sim.alpha(), 0.35)).restart();
+
+  const lw = l => { const a = l.s, b = l.d, t = Math.max(a.on ? a.t : 0, b.kind === "theme" ? 0 : b.on ? b.t : 0);
+                    return l.kind === "co" ? 2 : 1.2 + 3 * clamp(t); };
+  const lo = l => (l.s.on && (l.d.on || l.d.kind === "theme")) ? (l.kind === "co" ? 0.85 : 0.45 + 0.45 * clamp(l.s.t)) : 0.08;
+  const lc = l => l.kind === "theme" ? baseColor(l.d) : l.kind === "co" ? BRAND : "#a9bad3";
+  gL.selectAll("line").data(links, l => l.key).join(
+      e => e.append("line").attr("opacity", 0).attr("stroke-linecap", "round"),
+      u => u, x => x.transition().duration(dur).attr("opacity", 0).remove())
+    .attr("stroke-dasharray", l => l.kind === "co" ? "5 4" : null)
+    .transition().duration(dur).attr("stroke", lc).attr("stroke-width", lw).attr("opacity", lo);
+
+  const G = gN.selectAll("g.n").data(vis, d => d.id).join(
+      e => { const g = e.append("g").attr("class", "n").style("cursor", d => d.kind === "story" ? "pointer" : "default");
+             g.append("circle").attr("class", "ring"); g.append("circle").attr("class", "main").attr("r", 0)
+               .attr("stroke", "var(--bg)").attr("stroke-width", 1.5);
+             g.on("mousemove", hover).on("mouseleave", () => { tip.style.display = "none"; })
+              .on("click", (ev, d) => { if (d.kind === "story") location.href = "/story/" + encodeURIComponent(d.sid); });
+             return g; },
+      u => u, x => x.transition().duration(dur).style("opacity", 0).remove());
+  G.classed("grow", d => d.grow);
+  G.select(".ring").attr("r", d => d.r).attr("stroke", d => baseColor(d));
+  G.select(".main").transition().duration(dur).attr("r", d => d.r).attr("fill", fill)
+    .attr("opacity", d => d.kind === "theme" ? 0.55 + 0.45 * clamp(d.t) : d.on ? 1 : 0.35);
+
+  const lab = vis.filter(n => n.kind === "theme" || (n.kind === "brand" && (n.on || n.past)));
+  gT.selectAll("text").data(lab, d => d.id).join(
+      e => e.append("text").attr("text-anchor", "middle").attr("opacity", 0).style("pointer-events", "none")
+            .attr("paint-order", "stroke").attr("stroke", "var(--bg)").attr("stroke-width", 3),
+      u => u, x => x.remove())
+    .text(d => d.label).attr("font-size", d => d.kind === "theme" ? 13 : 11).attr("font-weight", d => d.kind === "theme" ? 700 : 500)
+    .attr("fill", d => d.kind === "theme" ? baseColor(d) : "var(--text)")
+    .transition().duration(dur).attr("opacity", d => d.kind === "theme" ? 0.5 + 0.5 * clamp(d.t) : d.on ? 1 : 0.3);
+
+  document.getElementById("when").textContent = "reading of " + when(f.ts);
+  rightNow(vis);
+}
+
+function hover(ev, d) {
+  tip.style.display = "block"; tip.style.left = ev.clientX + 12 + "px"; tip.style.top = ev.clientY + 12 + "px";
+  const trend = d.on ? (d.isNew ? " · new" : d.w > d.pw * 1.15 + 0.05 ? " · growing" : d.w < d.pw * 0.85 ? " · fading" : "") : " · no longer counts";
+  tip.innerHTML = d.kind === "story" ? `<b>${esc(d.brand || "")}</b><br>${esc(d.label)}<br><span style="color:var(--muted)">weight ${(d.w || 0).toFixed(1)}${trend}</span>`
+    : d.kind === "brand" ? `<b>${esc(d.label)}</b><br>${d.stories} stor${d.stories === 1 ? "y" : "ies"} in this period<span style="color:var(--muted)">${trend}</span>`
+    : `<b>${esc(d.label)}</b><br>strength ${(d.w || 0).toFixed(1)}<span style="color:var(--muted)">${trend}</span>`;
+}
+
+function rightNow(vis) {
+  const lbl = k => (NODES.get("t:" + k) || {}).label || "";
+  const live = vis.filter(n => n.kind === "story" && n.on).sort((a, b) => (b.isNew - a.isNew) || (b.w - a.w)).slice(0, 7);
+  document.getElementById("now").innerHTML = live.length ? live.map(s =>
+    `<div class="item"><b>${esc(s.brand || "—")}</b>${s.isNew ? `<span class="badge b-new">NEW</span>` : s.grow ? `<span class="badge b-up">▲ growing</span>` : ""}
+      · <span style="color:${baseColor(s)}">${esc(lbl(s.theme))}</span><br><a href="/story/${encodeURIComponent(s.sid)}">${esc(s.label)}</a></div>`).join("")
+    : `<div class="empty">No story counts in the index at this moment.</div>`;
+}
+
+sim.on("tick", () => {
+  const w = W();
+  sim.nodes().forEach(n => { n.x = Math.max(16, Math.min(w - 16, n.x)); n.y = Math.max(30, Math.min(H - 16, n.y)); });
+  gL.selectAll("line").attr("x1", d => d.s.x).attr("y1", d => d.s.y).attr("x2", d => d.d.x).attr("y2", d => d.d.y);
+  gN.selectAll("g.n").attr("transform", d => `translate(${d.x},${d.y})`);
+  gT.selectAll("text").attr("x", d => d.x).attr("y", d => d.y - (d.r || 8) - 5);
+});
+
+// step through readings one by one, so changes grow in instead of jumping
+function stepTo(target, ms) {
+  clearInterval(timer);
+  if (cur >= target) { render(target, 600); cur = target; return; }
+  timer = setInterval(() => { cur += 1; render(cur, Math.min(600, ms)); if (cur >= target) clearInterval(timer); }, ms);
+}
+
+async function fetchData(days) {
+  return (await fetch(`/api/network/constellation?days=${days}`)).json();
+}
+
+async function start(days) {
+  clearInterval(poll); clearInterval(timer);
+  gL.selectAll("*").remove(); gN.selectAll("*").remove(); gT.selectAll("*").remove(); svg.selectAll("text.msg").remove();
+  let data;
+  try { data = await fetchData(days); }
   catch (e) { document.getElementById("now").innerHTML = `<div class="empty">Could not load the network.</div>`; return; }
-  const frames = D.frames || [];
-  const W = svg.node().clientWidth || 800, H = 560;
-  if (!frames.length || !D.nodes.length) {
-    svg.append("text").text("No theme history in this period yet.").attr("x", W / 2).attr("y", H / 2).attr("text-anchor", "middle").attr("fill", "var(--muted)");
+  if (!(data.frames || []).length || !data.nodes.length) {
+    svg.append("text").attr("class", "msg").text("No theme history in this period yet.").attr("x", W() / 2).attr("y", H / 2)
+      .attr("text-anchor", "middle").attr("fill", "var(--muted)");
     document.getElementById("spill").innerHTML = document.getElementById("now").innerHTML = `<div class="empty">Nothing yet.</div>`;
     return;
   }
-  const themeKey = id => id.slice(2);
-  const nodes = D.nodes.map(n => ({ ...n })), byId = Object.fromEntries(nodes.map(n => [n.id, n]));
-  const links = D.links.filter(l => byId[l.source] && byId[l.target]).map(l => ({ ...l }));
-  // a story's colour = its first theme
-  const storyTheme = {};
-  links.forEach(l => { if (l.kind === "theme" && !storyTheme[l.source]) storyTheme[l.source] = themeKey(l.target); });
-  const color = n => n.kind === "theme" ? (COLORS[themeKey(n.id)] || "#7a95b8") : n.kind === "brand" ? "#f8faff" : (COLORS[storyTheme[n.id]] || "#7a95b8");
-  const sim = d3.forceSimulation(nodes)
-    .force("link", d3.forceLink(links).id(d => d.id).distance(l => l.kind === "theme" ? 90 : l.kind === "co" ? 70 : 40).strength(l => l.kind === "theme" ? 0.25 : 0.5))
-    .force("charge", d3.forceManyBody().strength(d => d.kind === "theme" ? -500 : d.kind === "brand" ? -160 : -40))
-    .force("center", d3.forceCenter(W / 2, H / 2))
-    .force("collide", d3.forceCollide(d => (d.r || 8) + 4));
-  const L = svg.append("g").selectAll("line").data(links).join("line")
-    .attr("stroke", l => l.kind === "co" ? "#f8faff" : "var(--border)").attr("stroke-width", l => l.kind === "co" ? 1.5 : 1)
-    .attr("stroke-dasharray", l => l.kind === "co" ? "4 3" : null);
-  const N = svg.append("g").selectAll("circle").data(nodes).join("circle")
-    .attr("fill", color).attr("stroke", "var(--bg)").attr("stroke-width", 1.5)
-    .style("cursor", d => d.kind === "story" ? "pointer" : "default");
-  const T = svg.append("g").selectAll("text").data(nodes.filter(n => n.kind !== "story")).join("text")
-    .text(d => d.label).attr("font-size", d => d.kind === "theme" ? 13 : 11).attr("font-weight", d => d.kind === "theme" ? 700 : 500)
-    .attr("fill", d => d.kind === "theme" ? color(d) : "var(--text)").attr("text-anchor", "middle");
-  const tip = document.getElementById("tip");
-  N.on("mousemove", (ev, d) => {
-    tip.style.display = "block"; tip.style.left = ev.clientX + 12 + "px"; tip.style.top = ev.clientY + 12 + "px";
-    tip.innerHTML = d.kind === "story" ? `<b>${esc(d.brand || "")}</b><br>${esc(d.label)}<br><span style="color:var(--muted)">weight now ${(d.w || 0).toFixed(1)} · peak ${d.peak}</span>`
-      : d.kind === "brand" ? `<b>${esc(d.label)}</b><br>${d.stories} stor${d.stories === 1 ? "y" : "ies"} in this period`
-      : `<b>${esc(d.label)}</b><br>strength ${(d.w || 0).toFixed(1)}`;
-  }).on("mouseleave", () => { tip.style.display = "none"; })
-    .on("click", (ev, d) => { if (d.kind === "story") location.href = "/story/" + encodeURIComponent(d.sid); });
-  sim.on("tick", () => {
-    nodes.forEach(n => { n.x = Math.max(20, Math.min(W - 20, n.x)); n.y = Math.max(20, Math.min(H - 20, n.y)); });
-    L.attr("x1", d => d.source.x).attr("y1", d => d.source.y).attr("x2", d => d.target.x).attr("y2", d => d.target.y);
-    N.attr("cx", d => d.x).attr("cy", d => d.y);
-    T.attr("x", d => d.x).attr("y", d => d.y - (d.r || 8) - 4);
-  });
-  // one frame = one hourly reading of the theme world
-  const seen = new Set();
-  const show = i => {
-    const f = frames[i]; if (!f) return;
-    const seenUpTo = new Set();
-    frames.slice(0, i + 1).forEach(fr => Object.keys(fr.stories).forEach(s => seenUpTo.add(s)));
-    nodes.forEach(n => {
-      if (n.kind === "theme") { n.w = f.themes[themeKey(n.id)] || 0; n.r = 10 + Math.min(40, Math.sqrt(n.w) * 3); n.on = true; }
-      else if (n.kind === "story") { n.w = f.stories[n.sid] || 0; n.on = n.w > 0; n.past = !n.on && seenUpTo.has(n.sid); n.r = 3 + Math.min(14, Math.sqrt(n.w) * 1.6); }
-    });
-    nodes.filter(n => n.kind === "brand").forEach(b => {
-      const mine = links.filter(l => l.kind === "brand" && l.target.id === b.id).map(l => l.source);
-      b.w = mine.reduce((s, x) => s + (x.on ? x.w : 0), 0); b.on = b.w > 0; b.past = !b.on && mine.some(x => x.past);
-      b.r = 6 + Math.min(20, Math.sqrt(b.w) * 2);
-    });
-    N.transition().duration(250).attr("r", d => d.r).attr("opacity", d => d.kind === "theme" ? (d.w > 0 ? 1 : 0.25) : d.on ? 1 : d.past ? 0.15 : 0);
-    T.transition().duration(250).attr("opacity", d => d.kind === "theme" ? (d.w > 0 ? 1 : 0.35) : d.on ? 1 : d.past ? 0.25 : 0);
-    L.transition().duration(250).attr("opacity", l => (l.source.on || l.source.kind === "theme") && (l.target.on || l.target.kind === "theme") ? 0.7 : 0.03);
-    sim.force("collide").radius(d => (d.r || 8) + 4); sim.alpha(0.3).restart();
-    document.getElementById("when").textContent = when(f.ts);
-    const live = nodes.filter(n => n.kind === "story" && n.on).sort((a, b) => b.w - a.w).slice(0, 6);
-    document.getElementById("now").innerHTML = live.length ? live.map(s => `<div class="item"><b>${esc(s.brand || "—")}</b> · <span style="color:${color(s)}">${esc((D.nodes.find(x => x.id === "t:" + storyTheme[s.id]) || {}).label || "")}</span><br><a href="/story/${encodeURIComponent(s.sid)}">${esc(s.label)}</a></div>`).join("")
-      : `<div class="empty">No story counts in the index at this moment.</div>`;
-  };
-  const rng = document.getElementById("t"); rng.max = frames.length - 1; rng.value = frames.length - 1;
-  rng.oninput = () => show(+rng.value);
-  const btn = document.getElementById("play");
-  btn.onclick = () => {
-    if (timer) { clearInterval(timer); timer = null; btn.textContent = "▶ PLAY"; return; }
-    let i = 0; btn.textContent = "■ STOP";
-    timer = setInterval(() => { rng.value = i; show(i); i += 1; if (i >= frames.length) { clearInterval(timer); timer = null; btn.textContent = "▶ PLAY"; } }, Math.max(40, 6000 / frames.length));
-  };
-  show(frames.length - 1);
-  document.getElementById("legend").innerHTML = nodes.filter(n => n.kind === "theme").map(t => `<span><i style="background:${color(t)}"></i>${esc(t.label)}</span>`).join("")
-    + `<span><i style="background:#f8faff"></i>brand</span><span>small dots = stories · dashed line = brands named in the same headline</span>`;
+  setup(data); legend(); spill();
+  // the last day grows in on its own when the page opens, then the picture follows new readings live
+  cur = Math.max(0, data.frames.length - 25) - 1;
+  stepTo(data.frames.length - 1, 220);
+  poll = setInterval(async () => {
+    if (document.hidden) return;
+    let nd; try { nd = await fetchData(days); } catch (e) { return; }
+    const lastTs = D.frames[D.frames.length - 1].ts, fresh = (nd.frames || []).filter(f => f.ts > lastTs);
+    if (!fresh.length) return;
+    const pos = new Map([...NODES].map(([id, n]) => [id, { x: n.x, y: n.y, born: n.born }]));
+    setup(nd);
+    NODES.forEach((n, id) => { const p = pos.get(id); if (p) Object.assign(n, p); });
+    cur = nd.frames.length - 1 - fresh.length;
+    spill(); stepTo(nd.frames.length - 1, 900);
+  }, POLL_MS);
+}
+
+function legend() {
+  document.getElementById("legend").innerHTML = [...NODES.values()].filter(n => n.kind === "theme").map(t => `<span><i style="background:${baseColor(t)}"></i>${esc(t.label)}</span>`).join("")
+    + `<span><i style="background:${BRAND}"></i>brand</span><span>small dots = stories · bigger & brighter = more weight · dashed line = brands named in the same headline</span>`;
+}
+
+function spill() {
   const sp = D.spillover || [];
-  const lbl = k => (D.nodes.find(x => x.id === "t:" + k) || {}).label || k;
+  const lbl = k => (NODES.get("t:" + k) || {}).label || k;
   document.getElementById("spill").innerHTML = sp.length ? sp.slice().reverse().map(s => `<div class="item"><b>${esc(s.brand)}</b> joined <span style="color:${COLORS[s.theme] || "inherit"}">${esc(lbl(s.theme))}</span> after <b>${esc(s.after)}</b>${s.hours_after ? ` (${s.hours_after} h later)` : ""}<br><span class="mono">${when(s.at)}</span></div>`).join("")
     : `<div class="empty">No spillover in this period.</div>`;
 }
-document.getElementById("days").onchange = e => { if (timer) { clearInterval(timer); timer = null; document.getElementById("play").textContent = "▶ PLAY"; } load(+e.target.value); };
-load(7);
+
+document.getElementById("days").onchange = e => start(+e.target.value);
+start(3);
 </script>

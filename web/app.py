@@ -1539,6 +1539,29 @@ def serve_network():
     return FileResponse(os.path.join(os.path.dirname(__file__), "network.html"))
 
 
+@app.get("/api/story/{sid}/makeup")
+def api_story_makeup(sid: str):
+    """What kind of story it is (Shiller, measured): family and recurrence, face / villain / identity / moral,
+    emotion, stage and mutations, contagion and forgetting. Recorded only."""
+    from engine.storydna import for_story
+    session = SessionLocal()
+    try:
+        return for_story(session, sid[:16])
+    finally:
+        session.close()
+
+
+@app.get("/api/storydna/report")
+def api_storydna_report():
+    """Which story features came before 'it tipped' / 'it went viral', on finished stories. Recorded only."""
+    from engine.storydna import report
+    session = SessionLocal()
+    try:
+        return report(session)
+    finally:
+        session.close()
+
+
 @app.get("/api/transitions/report")
 def api_transitions_report():
     """Tipping point detected (complexity science) vs. the practical tip rule, on finished stories. Recorded only."""

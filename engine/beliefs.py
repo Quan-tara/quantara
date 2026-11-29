@@ -1,0 +1,309 @@
+"""
+Narratives as Shiller means them (29 Nov 2026) — PHASE A: RECORDED AND SHOWN ONLY
+====================================================================================
+A story is a carrier; the narrative is the belief it carries. "Food companies use inflation as cover to raise
+prices" is ONE narrative, whatever brand a story is about — so a Kroger price story and a Pepsi price story are two
+carriers of the same belief, and the epidemic is measured on the belief.
+
+Each narrative ("belief" in the code: the table name Narrative is already taken by listed stories) has
+  name     2–4 words for the network page ("Greedy price hikes")
+  claim    one sentence of what people believe, about no single brand
+  action   what it tells people to do ("buy store brands", "boycott") — what makes it economic
+  family   the perennial story it belongs to (engine/storydna.FAMILIES)
+  links    every story that carries it, with the brand and the new twist it adds (variant = Shiller's mutation)
+
+How: once per index reading (about every 30 min), the counting food stories that have not been read yet go to the
+AI in batches of BATCH headlines, together with the live narratives. For each headline it answers: carries live
+narrative X / starts a new one / carries none (store hours, recipes…). One call does extraction and matching.
+
+Safety (nothing else depends on this):
+  • own tables (beliefs, belief_links); existing tables untouched
+  • BELIEFS_ON=0 in Render switches it off without a deploy
+  • at most DAILY_CALLS AI calls a day, so the other AI features keep their quota
+  • reads only titles, ids, brands and weights that the index reading already has in memory
+  • moderators can merge two narratives or detach a story (one click, no deploy)
+"""
+import json
+import os
+import re
+import time
+
+from sqlalchemy import Column, Float, Integer, String, func
+
+from db.database import Base
+
+BATCH = 20
+DAILY_CALLS = 40
+MAX_CALLS_PER_RUN = 2
+LIVE_DAYS = 30
+PROMPT_V = 1
+
+
+class Belief(Base):
+    __tablename__ = "beliefs"
+
+    id          = Column(Integer, primary_key=True, autoincrement=True)
+    name        = Column(String(60), nullable=False)
+    claim       = Column(String(240), nullable=False)
+    action      = Column(String(140), nullable=True)
+    family      = Column(String(16), nullable=True, index=True)
+    first_ts    = Column(Float, nullable=False)
+    last_ts     = Column(Float, nullable=False, index=True)
+    merged_into = Column(Integer, nullable=True)
+
+
+class BeliefLink(Base):
+    """One story read once. belief_id None = the story carries no narrative (or a moderator detached it)."""
+    __tablename__ = "belief_links"
+
+    id        = Column(Integer, primary_key=True, autoincrement=True)
+    sid       = Column(String(16), nullable=False, unique=True, index=True)
+    belief_id = Column(Integer, nullable=True, index=True)
+    ts        = Column(Float, nullable=False, index=True)
+    brand     = Column(String(80), nullable=True)
+    title     = Column(String(240), nullable=True)
+    weight    = Column(Float, nullable=True)
+    variant   = Column(String(140), nullable=True)
+    v         = Column(Integer, nullable=True)
+
+
+_calls = {"day": None, "n": 0}
+
+
+def enabled():
+    return os.getenv("BELIEFS_ON", "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _budget(now):
+    day = time.strftime("%Y-%m-%d", time.gmtime(now))
+    if _calls["day"] != day:
+        _calls.update(day=day, n=0)
+    return DAILY_CALLS - _calls["n"]
+
+
+_PROMPT = """You map US food & drink news to the economic narratives (in Robert Shiller's sense) that people believe and retell.
+A narrative is a belief about how things are, not about one company, that implies what people should do.
+Example: name "Greedy price hikes", claim "Food companies use inflation as cover to raise prices more than costs", action "switch to store brands".
+
+Live narratives:
+{live}
+
+Headlines:
+{heads}
+
+For each headline answer with:
+- narrative: the key of the live narrative it carries (e.g. "b3"), or "new" if it carries a narrative not listed, or "none" if it carries none
+  (store hours, recipes, deals, plain business news with no belief behind it)
+- if "new": name (2-4 words), claim (one sentence, about the industry or a kind of company, naming no brand), action (what it tells people to do,
+  max 8 words), family (one of: prices, shrinkflation, safety, boycott, workers, change, health, service, other)
+- variant: the new twist this headline adds to the narrative (max 10 words), or "" if none
+Use a live narrative whenever the belief is the same, even if the brand or the details differ. Two new headlines with the same belief get the same name.
+Answer JSON only: {{"items": [{{"id": 1, "narrative": "b3", "variant": ""}}, {{"id": 2, "narrative": "new", "name": "", "claim": "", "action": "", "family": "", "variant": ""}}]}}"""
+
+
+def _live(session, now):
+    """Live narratives for the prompt: seen in the last LIVE_DAYS, most carriers first (max 40)."""
+    rows = (session.query(Belief.id, Belief.name, Belief.claim, func.count(BeliefLink.id))
+            .outerjoin(BeliefLink, BeliefLink.belief_id == Belief.id)
+            .filter(Belief.merged_into.is_(None), Belief.last_ts >= now - LIVE_DAYS * 86400)
+            .group_by(Belief.id, Belief.name, Belief.claim).order_by(func.count(BeliefLink.id).desc()).limit(40).all())
+    return rows
+
+
+def _words(t):
+    return {w for w in re.findall(r"[a-z]{4,}", (t or "").lower())}
+
+
+def _same(a, b):
+    wa, wb = _words(a), _words(b)
+    return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.5
+
+
+def record(session, rows, now=None, ask=None):
+    """Called each index reading with the counting story rows ({sid, title, weighted, company}).
+    Reads the stories not read yet; returns how many were read."""
+    if not enabled():
+        return 0
+    now = now or time.time()
+    rows = [r for r in rows or [] if r.get("sid") and r.get("title") and (r.get("weighted") or 0) > 0]
+    if not rows:
+        return 0
+    uniq = {}
+    for r in rows:
+        uniq.setdefault(str(r["sid"])[:16], r)
+    seen = {s for (s,) in session.query(BeliefLink.sid).filter(BeliefLink.sid.in_(list(uniq))).all()}
+    todo = sorted([r for s, r in uniq.items() if s not in seen], key=lambda r: -(r.get("weighted") or 0))
+    if not todo:
+        return 0
+    if ask is None:
+        from engine.narratives import ask_json as ask
+    from engine.storydna import FAMILIES
+    done = 0
+    for k in range(MAX_CALLS_PER_RUN):
+        batch = todo[k * BATCH:(k + 1) * BATCH]
+        if not batch or _budget(now) <= 0:
+            break
+        live = _live(session, now)
+        keys = {f"b{b.id}": b.id for b in live}
+        prompt = _PROMPT.format(
+            live="\n".join(f'{key}: {b.name} — {b.claim}' for key, b in zip(keys, live)) or "(none yet)",
+            heads="\n".join(f'{i + 1}. [{r.get("company") or "?"}] {r["title"][:200]}' for i, r in enumerate(batch)))
+        _calls["n"] += 1
+        try:
+            res = ask(prompt, max_tokens=150 + 70 * len(batch))
+        except Exception:
+            res = None
+        items = {}
+        for x in (res or {}).get("items") or []:
+            try:
+                items[int(x.get("id"))] = x
+            except Exception:
+                continue
+        if not items:
+            break                                    # AI down or over quota: try again next reading
+        fresh = []                                   # new narratives made in this batch: [(Belief, name, claim)]
+        for i, r in enumerate(batch):
+            x = items.get(i + 1)
+            if not isinstance(x, dict):
+                continue
+            nk = str(x.get("narrative") or "").strip().lower()
+            bid = None
+            if nk in keys:
+                bid = keys[nk]
+            elif nk == "new" and (x.get("claim") or "").strip():
+                name, claim = str(x.get("name") or "").strip()[:60], str(x.get("claim")).strip()[:240]
+                twin = next((b for b, nm, cl in fresh if nm.lower() == name.lower() or _same(cl, claim)), None)
+                if twin is None:
+                    fam = str(x.get("family") or "").strip().lower()
+                    twin = Belief(name=name or claim[:40], claim=claim, action=str(x.get("action") or "").strip()[:140] or None,
+                                  family=fam if fam in FAMILIES else "other", first_ts=now, last_ts=now)
+                    session.add(twin)
+                    session.flush()
+                    fresh.append((twin, name, claim))
+                bid = twin.id
+            if bid:
+                session.query(Belief).filter(Belief.id == bid).update({Belief.last_ts: now})
+            session.add(BeliefLink(sid=str(r["sid"])[:16], belief_id=bid, ts=now, brand=(r.get("company") or "")[:80] or None,
+                                   title=r["title"][:240], weight=round(float(r.get("weighted") or 0), 2),
+                                   variant=(str(x.get("variant") or "").strip()[:140] or None), v=PROMPT_V))
+            done += 1
+        session.flush()
+    if done:
+        session.commit()
+        print(f"💭 narratives: {done} stor{'y' if done == 1 else 'ies'} read")
+    return done
+
+
+# ───────────────────────────── reading it back ─────────────────────────────
+def _resolve(session, bid):
+    """Follow merges to the surviving narrative."""
+    for _ in range(10):
+        b = session.query(Belief).filter(Belief.id == bid).first()
+        if not b or not b.merged_into:
+            return b
+        bid = b.merged_into
+    return None
+
+
+def _ids_into(session, bid):
+    """The narrative and every narrative merged into it."""
+    ids, frontier = {bid}, [bid]
+    while frontier:
+        nxt = [i for (i,) in session.query(Belief.id).filter(Belief.merged_into.in_(frontier)).all() if i not in ids]
+        ids.update(nxt)
+        frontier = nxt
+    return ids
+
+
+def _summary(session, b, now, links=None):
+    ids = _ids_into(session, b.id)
+    links = links if links is not None else session.query(BeliefLink.sid, BeliefLink.ts, BeliefLink.brand, BeliefLink.title,
+                                                          BeliefLink.variant, BeliefLink.weight) \
+        .filter(BeliefLink.belief_id.in_(ids)).order_by(BeliefLink.ts.desc()).all()
+    d3 = sum(1 for l in links if l.ts >= now - 3 * 86400)
+    p3 = sum(1 for l in links if now - 6 * 86400 <= l.ts < now - 3 * 86400)
+    brands = []
+    for l in links:
+        if l.brand and l.brand.lower() not in [x.lower() for x in brands]:
+            brands.append(l.brand)
+    days = [0] * 14
+    for l in links:
+        k = int((now - l.ts) // 86400)
+        if 0 <= k < 14:
+            days[13 - k] += 1
+    from engine.storydna import FAMILIES
+    return {"id": b.id, "name": b.name, "claim": b.claim, "action": b.action, "family": b.family,
+            "family_label": FAMILIES.get(b.family, b.family), "first_ts": b.first_ts, "last_ts": b.last_ts,
+            "stories": len(links), "brands": brands[:20], "brand_count": len(brands),
+            "last_3d": d3, "prev_3d": p3, "trend": "new" if b.first_ts >= now - 3 * 86400 else
+            ("growing" if d3 > p3 * 1.3 and d3 >= 2 else "fading" if d3 < p3 * 0.7 else "steady"),
+            "per_day_14d": days,
+            "variants": [{"text": l.variant, "brand": l.brand, "ts": l.ts} for l in links if l.variant][:8],
+            "carriers": [{"sid": l.sid, "title": l.title, "brand": l.brand, "ts": l.ts} for l in links[:12]]}
+
+
+def board(session, days=14, now=None):
+    now = now or time.time()
+    bs = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - days * 86400).all()
+    out = [_summary(session, b, now) for b in bs]
+    out.sort(key=lambda x: (-x["last_3d"], -x["stories"]))
+    read = session.query(func.count(BeliefLink.id)).scalar() or 0
+    none = session.query(func.count(BeliefLink.id)).filter(BeliefLink.belief_id.is_(None)).scalar() or 0
+    return {"narratives": out, "stories_read": read, "carry_none": none, "on": enabled(),
+            "calls_today": _calls["n"] if _calls["day"] == time.strftime("%Y-%m-%d", time.gmtime(now)) else 0}
+
+
+def for_story(session, sid, now=None):
+    now = now or time.time()
+    l = session.query(BeliefLink).filter(BeliefLink.sid == sid[:16]).first()
+    if not l:
+        return {"read": False}
+    if not l.belief_id:
+        return {"read": True, "narrative": None}
+    b = _resolve(session, l.belief_id)
+    if not b:
+        return {"read": True, "narrative": None}
+    s = _summary(session, b, now)
+    s["this_variant"] = l.variant
+    return {"read": True, "narrative": s}
+
+
+def links_for(session, sids):
+    """{story sid: (narrative id, name, family)} for the network page."""
+    out = {}
+    if not sids:
+        return out
+    rows = session.query(BeliefLink.sid, BeliefLink.belief_id).filter(BeliefLink.sid.in_(list(sids)),
+                                                                     BeliefLink.belief_id.isnot(None)).all()
+    cache = {}
+    for sid, bid in rows:
+        if bid not in cache:
+            b = _resolve(session, bid)
+            cache[bid] = (b.id, b.name, b.family) if b else None
+        if cache[bid]:
+            out[sid] = cache[bid]
+    return out
+
+
+# ───────────────────────────── moderators ─────────────────────────────
+def merge(session, from_id, into_id):
+    """Two narratives are the same belief: from_id joins into_id (its stories count for into_id)."""
+    a, b = _resolve(session, int(from_id)), _resolve(session, int(into_id))
+    if not a or not b:
+        raise LookupError("Narrative not found")
+    if a.id == b.id:
+        raise ValueError("Already the same narrative")
+    a.merged_into = b.id
+    b.first_ts, b.last_ts = min(a.first_ts, b.first_ts), max(a.last_ts, b.last_ts)
+    session.commit()
+    return {"merged": a.id, "into": b.id}
+
+
+def detach(session, sid):
+    """A story does not carry its narrative: it is marked as carrying none and not read again."""
+    l = session.query(BeliefLink).filter(BeliefLink.sid == sid[:16]).first()
+    if not l:
+        raise LookupError("Story not read yet")
+    l.belief_id, l.variant = None, None
+    session.commit()
+    return {"detached": sid}

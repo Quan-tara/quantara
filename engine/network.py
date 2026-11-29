@@ -234,6 +234,18 @@ def constellation(session, days=7, now=None):
             links.append({"source": s["id"], "target": "b:" + s["brand"].lower().replace("’", "'"), "kind": "brand"})
     for (a, b), n in co.items():
         links.append({"source": "b:" + a, "target": "b:" + b, "kind": "co", "n": n})
+    try:                                                  # narratives (beliefs) the stories carry — Shiller, phase A
+        from engine.beliefs import links_for, enabled
+        bl = links_for(session, list(stories)) if enabled() else {}
+    except Exception:
+        bl = {}
+    seen_b = {}
+    for sid, (bid, name, fam) in bl.items():
+        if bid not in seen_b:
+            seen_b[bid] = {"id": f"n:{bid}", "kind": "belief", "label": name, "family": fam, "stories": 0}
+        seen_b[bid]["stories"] += 1
+        links.append({"source": "s:" + sid, "target": f"n:{bid}", "kind": "belief"})
+    nodes += list(seen_b.values())
     out = {"days": days, "frames": [{"ts": f["ts"], "themes": f["themes"], "stories": f["stories"]} for f in frames],
            "nodes": nodes, "links": links, "spillover": spillover(frames, stories)}
     _CACHE[key] = (now, out)

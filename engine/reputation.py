@@ -338,6 +338,13 @@ def compute_reputation():
         except Exception as e:
             session.rollback()
             print(f"⚠️ narratives error: {e}")
+        else:
+            try:                                     # 29 Nov 2026: the beliefs those stories carry (engine/beliefs, phase A)
+                from engine.beliefs import record as _beliefs
+                _beliefs(session, rows_ + theme_only_rows(rows_) + safety_rows)
+            except Exception as e:
+                session.rollback()
+                print(f"⚠️ beliefs error: {e}")
         try:
             from engine.attention import record_rows
             record_rows(session, getattr(_social, "last_rows", []))   # ridicule + new brands (test, recorded only)

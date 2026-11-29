@@ -243,6 +243,23 @@ def for_story(session, sid):
             "recurrence": recurrence(session, sid, cur["family"], rows[0].ts), "epidemic": epidemic(session, sid)}
 
 
+def _p2p(session, sid, before=None):
+    """Diffusion (engine/network.cascade): did people pass it on person to person (vs broadcast / found it separately),
+    in the last Bluesky check before it tipped?"""
+    from db.models import StoryBridges
+    from engine.network import cascade
+    q = session.query(StoryBridges.graph).filter(StoryBridges.sid == sid, StoryBridges.status == "OK",
+                                                 StoryBridges.graph.isnot(None))
+    if before:
+        q = q.filter(StoryBridges.ts <= before)
+    row = q.order_by(StoryBridges.ts.desc()).first()
+    try:
+        c = cascade(json.loads(row[0])) if row else None
+    except Exception:
+        c = None
+    return bool(c and c["kind"] == "person to person")
+
+
 def report(session):
     """Which story features came before 'it tipped' / 'it went viral'? On finished stories that were read at least once."""
     from db.models import Narrative
@@ -266,6 +283,7 @@ def report(session):
              "identity": any(x["identity"] for x in h), "moral": any(x["moral"] not in (None, "none") for x in h),
              "stage ≥ identity": top >= 3, "call to action": top >= 4, "moved up a stage": top > h[0]["stage_n"],
              "strong emotion (≥ 0.6)": emo >= 0.6}
+        f["person-to-person spread"] = _p2p(session, n.sid, b.get("tipped_at") if hit else None)
         kind = "viral" if b.get("viral") else "tip"
         stories.append({"sid": n.sid, "kind": kind, "hit": hit, "family": h[-1]["family"]})
         for k, v in list(f.items()) + [("family: " + FAMILIES.get(h[-1]["family"], "?"), True)]:

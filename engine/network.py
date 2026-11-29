@@ -13,7 +13,8 @@ listing or bets.
    news layer   — every outlet as a node, reprints linked to their original, in time order
    people layer — the most engaged Bluesky accounts posting about it (engine/bridges.py): node size =
                   followers, colour = separate group (who-follows-whom clusters), links = follows,
-                  appearing at their first post. Private people stay anonymous: only accounts with
+                  appearing at their first post. Diffusion: cascade() rebuilds who passed it to whom and
+                  measures structural virality — broadcast vs person-to-person spread. Private people stay anonymous: only accounts with
                   10k+ followers carry their handle.
 
 3. Constellation (industry view, /network)
@@ -54,6 +55,85 @@ def syndication(articles):
     return {"outlets": len(seen_outlets), "independent": len(out), "reprints": reprints, "groups": out}
 
 
+# ─────────────────────────── diffusion: who passed it to whom ───────────────────────────
+BROADCAST_MAX = 2.0       # structural virality of a star (one source, everyone hears it directly) ≈ 2
+VIRAL_MIN = 2.5           # ≥ this, with 3+ generations: person-to-person spread
+
+
+def cascade(graph):
+    """Rebuild the spreading tree from the posting accounts and who follows whom (Goel, Anderson, Hofman & Watts 2016,
+    "The structural virality of online diffusion"). Each account is attributed to the account it follows that posted
+    most recently before it — the most likely way it heard. Accounts that follow no earlier poster are seeds: they got
+    the story from outside (news, a feed, an account we did not sample).
+
+    kind: "separately" (no chain of 3+: people found it on their own, from news or feeds) · "broadcast" · "mixed" ·
+    "person to person".
+    structural virality = the average number of steps between two accounts in the largest tree. A broadcast (one big
+    account, everyone hears it directly) stays near 2; real person-to-person spread over many generations goes higher.
+    Approximate: a sample of the most engaged accounts, one page of follows each."""
+    nodes = sorted([n for n in (graph or {}).get("nodes", []) if n.get("ts") is not None], key=lambda n: n["ts"])
+    if len(nodes) < 3:
+        return None
+    follows = {}
+    for a, b in (graph or {}).get("edges", []):
+        follows.setdefault(a, set()).add(b)
+    ts = {n["i"]: n["ts"] for n in nodes}
+    parent = {}
+    for n in nodes:
+        earlier = [b for b in follows.get(n["i"], ()) if b in ts and ts[b] < n["ts"]]
+        if earlier:
+            parent[n["i"]] = max(earlier, key=lambda b: ts[b])
+    kids = {}
+    for c, p in parent.items():
+        kids.setdefault(p, []).append(c)
+    roots = [n["i"] for n in nodes if n["i"] not in parent]
+
+    def members(r):
+        out, st = [], [(r, 0)]
+        while st:
+            x, d = st.pop()
+            out.append((x, d))
+            st.extend((k, d + 1) for k in kids.get(x, ()))
+        return out
+    trees = [members(r) for r in roots]
+    big = max(trees, key=len)
+    depth = max(d for t in trees for _, d in t)
+    sv = _wiener(big, parent) if len(big) >= 3 else None
+    share = round(len(parent) / len(nodes), 2)
+    kind = ("separately" if len(big) < 3 else
+            "person to person" if sv is not None and sv >= VIRAL_MIN and depth >= 3 else
+            "broadcast" if (sv is None or sv <= BROADCAST_MAX + 0.2) and depth <= 2 else "mixed")
+    hub = max(kids, key=lambda k: len(kids[k])) if kids else None
+    return {"accounts": len(nodes), "seeds": len(roots), "passed_on": len(parent), "passed_share": share,
+            "generations": depth + 1, "largest_tree": len(big), "structural_virality": sv, "kind": kind,
+            "hub_reach": len(kids.get(hub, [])) if hub is not None else 0,
+            "edges": [[c, p] for c, p in parent.items()]}
+
+
+def _wiener(tree, parent):
+    """Average shortest-path length between all pairs of a tree (given as [(node, depth)])."""
+    ids = [x for x, _ in tree]
+    adj = {x: set() for x in ids}
+    for x in ids:
+        p = parent.get(x)
+        if p in adj:
+            adj[x].add(p)
+            adj[p].add(x)
+    total, pairs = 0, 0
+    for i, src in enumerate(ids):
+        dist, q = {src: 0}, [src]
+        while q:
+            y = q.pop(0)
+            for z in adj[y]:
+                if z not in dist:
+                    dist[z] = dist[y] + 1
+                    q.append(z)
+        for dst in ids[i + 1:]:
+            total += dist.get(dst, 0)
+            pairs += 1
+    return round(total / pairs, 2) if pairs else None
+
+
 def story_graph(session, sid, snap):
     """Nodes and links for the story page's spread animation."""
     from db.models import StoryBridges
@@ -80,10 +160,15 @@ def story_graph(session, sid, snap):
                 nodes.append({"id": "p" + str(p["i"]), "layer": "people", "label": p.get("handle"),
                               "ts": p.get("ts"), "size": p.get("followers") or 0, "group": p.get("group"),
                               "eng": p.get("eng"), "big": bool(p.get("handle"))})
+            cas = cascade(g)
+            passed = {(c, p) for c, p in (cas or {}).get("edges", [])}
             for a, b in g.get("edges", []):
-                links.append({"source": "p" + str(a), "target": "p" + str(b), "kind": "follows"})
+                if (a, b) not in passed:
+                    links.append({"source": "p" + str(a), "target": "p" + str(b), "kind": "follows"})
+            for c, p in passed:                          # drawn as arrows: p → c (c heard it from p)
+                links.append({"source": "p" + str(p), "target": "p" + str(c), "kind": "passed"})
             people = {"accounts": len(g.get("nodes", [])), "groups": br.clusters, "largest_share": br.largest_share,
-                      "checked": br.ts}
+                      "checked": br.ts, "cascade": {k: v for k, v in cas.items() if k != "edges"} if cas else None}
         except Exception:
             people = None
     ts = [n["ts"] for n in nodes if n.get("ts")]

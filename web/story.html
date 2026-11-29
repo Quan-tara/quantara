@@ -1140,6 +1140,26 @@ async function story(sid) {
   loadMakeup(d.sid);
   loadBelief(d.sid);
 }
+// Emotion curves per narrative: share of posts expressing anger / disgust / fear, every 6 h (Shiller's affect)
+function emoHtml(e) {
+  if (!e) return "";
+  const pts = e.points || [];
+  const col = { anger: "var(--red)", disgust: "#b388ff", fear: "var(--amber)" };
+  const lab = { anger: "Anger", disgust: "Disgust", fear: "Fear" };
+  const arrow = t => t === "rising" ? "▲ rising" : t === "falling" ? "▼ falling" : t === "steady" ? "steady" : "";
+  if (pts.length < 2) return `<div class="mk-sub">How people feel about it: ${pts.length ? `${["anger", "disgust", "fear"].map(k => `${lab[k]} ${Math.round(100 * (pts[0][k] || 0))}%`).join(" · ")} of posts — ` : ""}${esc(e.note || "the curve starts after the second reading (every 6 hours)")}</div>`;
+  const W = 600, H = 120, P = 6, t0 = pts[0].ts, t1 = Math.max(pts[pts.length - 1].ts, t0 + 1);
+  const x = t => P + (W - 2 * P) * (t - t0) / (t1 - t0), y = v => H - P - (H - 2 * P) * Math.min(1, v || 0);
+  const line = k => `<polyline fill="none" stroke="${col[k]}" stroke-width="${k === "anger" ? 3 : 2}" points="${pts.map(p => x(p.ts).toFixed(1) + "," + y(p[k]).toFixed(1)).join(" ")}"/>`;
+  const last = pts[pts.length - 1];
+  return `<div class="mk-sub">How people feel about it — share of the latest posts with “${esc(e.query || "")}” that express each emotion (Bluesky, every 6 h):</div>
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" style="width:100%;height:110px;background:var(--s2);border-radius:6px" role="img" aria-label="Emotion over time">
+      ${[0.25, 0.5, 0.75].map(v => `<line x1="0" x2="${W}" y1="${y(v)}" y2="${y(v)}" stroke="var(--border)" stroke-dasharray="3 4"/>`).join("")}
+      ${["fear", "disgust", "anger"].map(line).join("")}</svg>
+    <div class="mk-sub">${["anger", "disgust", "fear"].map(k => `<b style="color:${col[k]}">${lab[k]} ${Math.round(100 * (last[k] || 0))}%</b> ${arrow(e.trend[k])}`).join(" · ")}
+      <span style="color:var(--dim)">· ${pts.length} readings${last.by === "words" ? " · word count (AI not available)" : ""}</span></div>
+    ${e.example ? `<div class="mk-sub" style="font-style:italic">e.g. “${esc(e.example.slice(0, 200))}”</div>` : ""}`;
+}
 // Phase C: does the belief make people act (searches), and how long has it lived (Google Trends since 2004)
 function lifeHtml(l) {
   let h = "";
@@ -1177,6 +1197,7 @@ async function loadBelief(sid) {
       ${n.brands.length > 1 ? `<div class="mk-sub">Brands it has reached: ${esc(n.brands.join(", "))}</div>` : ""}
       ${(n.exposed || []).length ? `<div class="mk-sub">Exposed — in the same theme, not hit yet: <b style="color:var(--amber)">${esc(n.exposed.join(", "))}</b></div>` : ""}
       ${lifeHtml(n.life || {})}
+      ${emoHtml(n.emotion)}
       ${others.length ? `<div class="mk-sub">Other stories carrying it:<br>${others.map(c => `<a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title || "")}</a>${c.brand ? ` <span class="mono">(${esc(c.brand)})</span>` : ""}`).join("<br>")}</div>` : ""}
     </div>
     <div class="note">Shiller: a narrative is a belief people retell, and the stories are its carriers — one narrative can hit many brands.
@@ -1674,7 +1695,7 @@ function sideName(side, short) {
 function tipProgress(b) {
   const pct = Math.min(100, 100 * b.now / b.target);
   const so = b.social;
-  const soLine = so ? `<div class="card-meta"><span>🦋 started on Bluesky: ${so.posts} posts in 3 h (${so.x}× normal, ${so.complaints} complaining)</span><span>${b.now ? "the news is picking it up" : "not in the news yet"}</span></div>` : "";
+  const soLine = so ? `<div class="card-meta"><span>🦋 started on Bluesky: ${so.posts} posts in 3 h (${so.x}× normal, ${so.complaints} complaining)</span><span>${b.now ? "the news is picking it up" : "not in the news yet"}</span></div>${so.about ? `<div class="card-meta"><span>What happened: ${esc(so.about)}</span></div>` : ""}` : "";
   return `<div style="display:flex;align-items:center;gap:8px"><div class="bar" style="flex:1;margin:0"><i style="width:${pct.toFixed(0)}%;background:${b.now >= b.target ? "var(--red)" : "var(--accent)"}"></i></div>
       <span class="mono" style="font-size:12px"><b>${b.now}</b> / ${b.target} outlets</span></div>
     ${so ? soLine : `<div class="card-meta"><span>${b.talk ? "✅ people talking beyond the news" : "⬜ not yet talked about beyond the news"}</span>

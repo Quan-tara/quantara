@@ -1530,6 +1530,17 @@ def api_beliefs_report():
         session.close()
 
 
+@app.get("/api/emotion/report")
+def api_emotion_report():
+    """Does rising anger come before faster spread of a narrative, and do the AI and the word count agree?"""
+    from engine.emotion import report
+    session = SessionLocal()
+    try:
+        return report(session)
+    finally:
+        session.close()
+
+
 @app.get("/api/news-history/results")
 def api_news_history_results():
     """3 years of past trouble stories per brand (GDELT): tip rates by definition and what followed for the share."""

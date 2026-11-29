@@ -58,21 +58,26 @@ def _get(path, params):
     return r.json()
 
 
-def search(query, must=None):
+def search(query, must=None, brand=None):
     """Videos from the last WINDOW_HOURS matching the query → summary dict.
-    must = story words: only videos whose title or description contains one are counted."""
+    must = story words: only videos whose TITLE contains one are counted (29 Nov 2026: descriptions full of
+    hashtags let "7 instant coffee brands to avoid in Malaysia" count for a Nestlé story);
+    brand = it must be named in the title or description too."""
     after = (datetime.now(timezone.utc) - timedelta(hours=WINDOW_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
     d = _get("search", {"part": "id", "q": query, "type": "video", "maxResults": 50,
-                        "publishedAfter": after, "relevanceLanguage": "en", "order": "relevance"})
+                        "publishedAfter": after, "relevanceLanguage": "en", "regionCode": "US", "order": "relevance"})
     ids = [it["id"]["videoId"] for it in d.get("items", []) if it.get("id", {}).get("videoId")]
     vids = []
     if ids:
         v = _get("videos", {"part": "snippet,statistics", "id": ",".join(ids)})
         vids = v.get("items", [])
+    from engine.social import _matches
     if must:
-        from engine.social import _matches
+        vids = [x for x in vids if _matches((x.get("snippet") or {}).get("title") or "", must)]
+    if brand:
+        b = [brand.lower().replace("’", "'"), brand.lower().replace("’", "'").replace("é", "e")]
         vids = [x for x in vids if _matches(((x.get("snippet") or {}).get("title") or "") + " " +
-                                            ((x.get("snippet") or {}).get("description") or ""), must)]
+                                            ((x.get("snippet") or {}).get("description") or ""), b)]
     num = lambda x, k: int((x.get("statistics") or {}).get(k) or 0)
     views = sum(num(x, "viewCount") for x in vids)
     likes = sum(num(x, "likeCount") for x in vids)
@@ -98,7 +103,7 @@ def _check(session, sid, query, terms):
     rec = SocialSignal(sid=sid, ts=time.time(), source="youtube", query=query)
     try:
         company, words = terms
-        res = search(f'"{company}" {words[0]}', must=words)
+        res = search(f'"{company}" {words[0]}', must=words, brand=company)
         rec.posts, rec.reposts, rec.likes, rec.replies = res["videos"], res["views"], res["likes"], res["comments"]
         rec.sample = json.dumps(res["sample"])
     except Exception as e:

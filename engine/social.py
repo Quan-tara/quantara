@@ -98,6 +98,12 @@ def search(query, hours=24, must=None):
             "top_post": sample[0] if sample else None}
 
 
+# words from our own Bluesky-story titles ("named in viral boycott lists online", "complaints surge") — they
+# describe how we found the story, not what it is about, so they are never search words (29 Nov 2026)
+_META_WORDS = set("""named lists list viral online surge surges complaints complaining normal posts post bluesky
+alongside calls""".split())
+
+
 def story_terms(title_list, company):
     """(company, story words) for a story that is clearly about a company, else None.
     Stories without a company, with a place as 'company', or in another language are skipped."""
@@ -108,7 +114,12 @@ def story_terms(title_list, company):
     titles = [t for t in (title_list or []) if english_only(t)]
     if not titles:
         return None
-    words = topic_words(titles, company, n=3, exclude=BUZZ_GENERIC)
+    from engine.everyday import FOOD_BRANDS
+    from engine.social_first import _OTHER_NAMES
+    names = {w for b in list(FOOD_BRANDS) + _OTHER_NAMES for w in b.lower().replace("'", " ").split() if len(w) > 2}
+    words = topic_words(titles, company, n=3, exclude=BUZZ_GENERIC | _META_WORDS | names)
+    if not words and any("boycott" in t.lower() for t in titles):
+        words = ["boycott"]                      # "named in boycott lists": what people talk about is the boycott
     return (company, words) if words else None
 
 

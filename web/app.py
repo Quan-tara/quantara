@@ -1530,6 +1530,17 @@ def api_beliefs_report():
         session.close()
 
 
+@app.get("/api/celebrity/report")
+def api_celebrity_report():
+    """Does a celebrity attached to a narrative or story come before more spread / more tips? Recorded only."""
+    from engine.celebrity import report
+    session = SessionLocal()
+    try:
+        return report(session)
+    finally:
+        session.close()
+
+
 @app.get("/api/emotion/report")
 def api_emotion_report():
     """Does rising anger come before faster spread of a narrative, and do the AI and the word count agree?"""
@@ -1639,7 +1650,13 @@ def api_network_story(sid: str):
         n = session.query(Narrative).filter(Narrative.sid == sid[:16]).first()
         if not n:
             raise HTTPException(status_code=404, detail="Unknown story")
-        return story_graph(session, n.sid, _json.loads(n.snapshot or "{}"))
+        g = story_graph(session, n.sid, _json.loads(n.snapshot or "{}"))
+        try:
+            from engine.celebrity import story_reach
+            g["reach"] = story_reach(session, n.sid)
+        except Exception:
+            g["reach"] = None
+        return g
     finally:
         session.close()
 

@@ -1140,6 +1140,12 @@ async function story(sid) {
   loadMakeup(d.sid);
   loadBelief(d.sid);
 }
+const fmtN = n => n == null ? "–" : n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n);
+function celebHtml(c) {
+  if (!c) return "";
+  const cs = c.celebrities || [];
+  return `<div class="mk-sub">Reach: the most engaged posters have <b style="color:var(--text)">${fmtN(c.reach_now)}</b> followers together${c.notable_now ? ` · ${c.notable_now} with 100k+` : ""}${cs.length ? ` · <b style="color:var(--amber)">⭐ celebrities attached: ${cs.map(x => esc(x.handle ? "@" + x.handle : x.name) + (x.followers ? " (" + fmtN(x.followers) + ")" : "") + (x.where === "headlines" ? " in the headlines" : "")).join(", ")}</b>` : " · no celebrity attached"}</div>`;
+}
 // Emotion curves per narrative: share of posts expressing anger / disgust / fear, every 6 h (Shiller's affect)
 function emoHtml(e) {
   if (!e) return "";
@@ -1198,6 +1204,7 @@ async function loadBelief(sid) {
       ${(n.exposed || []).length ? `<div class="mk-sub">Exposed — in the same theme, not hit yet: <b style="color:var(--amber)">${esc(n.exposed.join(", "))}</b></div>` : ""}
       ${lifeHtml(n.life || {})}
       ${emoHtml(n.emotion)}
+      ${celebHtml(n.celebrity)}
       ${others.length ? `<div class="mk-sub">Other stories carrying it:<br>${others.map(c => `<a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title || "")}</a>${c.brand ? ` <span class="mono">(${esc(c.brand)})</span>` : ""}`).join("<br>")}</div>` : ""}
     </div>
     <div class="note">Shiller: a narrative is a belief people retell, and the stories are its carriers — one narrative can hit many brands.
@@ -1254,6 +1261,7 @@ async function loadSpread(sid) {
     <div class="net-wrap">
       <div class="note" style="padding:0 0 6px">News: <b>${sy.outlets || 0}</b> outlet${sy.outlets === 1 ? "" : "s"} — <b>${sy.independent || 0}</b> wrote their own story${sy.reprints ? `, <b>${sy.reprints}</b> reprinted one (linked to the original)` : ""}.
         ${pe ? ` People: the <b>${pe.accounts}</b> most engaged Bluesky accounts sit in <b>${pe.groups}</b> separate group${pe.groups === 1 ? "" : "s"} (faint lines = who follows whom${pe.largest_share != null ? `; the biggest group holds ${Math.round(pe.largest_share * 100)}%` : ""}). A story that reaches several separate groups can travel far; one stuck in one group usually dies there.` : " People: not checked on Bluesky yet (every 6 h for listed stories)."}</div>
+      ${g.reach ? `<div class="note" style="padding:0 0 6px">Reach: the posting accounts have <b>${fmtN(g.reach.reach)}</b> followers together · biggest account <b>${fmtN(g.reach.biggest)}</b>${g.reach.notable ? ` · <b>${g.reach.notable}</b> with 100k+` : ""}${(g.reach.celebrities || []).length ? ` · ⭐ celebrity: ${g.reach.celebrities.map(c => "@" + esc(c.handle) + " (" + fmtN(c.followers) + ")").join(", ")}` : ""}. Reach is not spread: a big account broadcasts once — what tips a story is people passing it on.</div>` : ""}
       ${pe && pe.cascade ? (() => { const c = pe.cascade, K = { "person to person": ["Person to person", "people passed it on to people they follow, over several generations — real viral spread", "var(--red)"],
           "broadcast": ["Broadcast", "a few accounts told everyone directly — big but shallow, it usually stops when they stop", "var(--amber)"],
           "mixed": ["Mixed", "partly broadcast, partly passed on", "var(--accent)"],

@@ -175,10 +175,33 @@ def _query(key):
     return f'{who} ({TROUBLE}) sourcelang:english sourcecountry:US'
 
 
+MC_QUERY_V = 2                    # 2 = brand must be in the headline (30 Nov 2026: v1 matched any article that named the
+                                  # brand anywhere — newsletters, roundups — so Walmart "trouble" was mostly unrelated news)
+# brands whose name is also an ordinary word: the short name in the headline + the company phrase somewhere in the article
+TITLE_WORD = {"target": "Target", "subway": "Subway", "sonic": "Sonic", "corona": "Corona", "modelo": "Modelo",
+              "heinz": "Heinz", "kraft": "Kraft", "celsius energy": "Celsius", "cava": "Cava", "first watch": "First Watch"}
+
+
 def _mc_query(key):
     names = AMBIGUOUS.get(key) or [f'"{key}"']
-    who = names[0] if len(names) == 1 else "(" + " OR ".join(names) + ")"
-    return f"{who} AND ({TROUBLE})"
+    if key in TITLE_WORD:
+        anywhere = names[0] if len(names) == 1 else "(" + " OR ".join(names) + ")"
+        return f'article_title:"{TITLE_WORD[key]}" AND {anywhere} AND ({TROUBLE})'
+    head = " OR ".join(f"article_title:{n}" for n in names)
+    return f"({head}) AND ({TROUBLE})"
+
+
+def _mc_version(session):
+    """Throw away Media Cloud results made with an older query, once (marker row: brand '__mc_query', year -1)."""
+    m = session.query(HistSeries).filter(HistSeries.brand == "__mc_query").first()
+    if m and m.series == str(MC_QUERY_V):
+        return False
+    session.query(HistSeries).filter(HistSeries.year.in_(MC_YEARS)).delete(synchronize_session=False)
+    session.query(HistEpisode).delete(synchronize_session=False)
+    session.query(HistSeries).filter(HistSeries.brand == "__mc_query").delete(synchronize_session=False)
+    session.add(HistSeries(brand="__mc_query", year=-1, status="OK", series=str(MC_QUERY_V), ts=time.time()))
+    session.commit()
+    return True
 
 
 def _mc_range(year):
@@ -321,7 +344,9 @@ def _work(get=_gdelt, sleep=time.sleep, now=None, mc=_mc):
     cache = {}
     try:
         years = _years()
-        session.query(HistSeries).filter(~HistSeries.year.in_(YEARS)).delete(synchronize_session=False)   # retired years
+        session.query(HistSeries).filter(~HistSeries.year.in_(YEARS + (-1,))).delete(synchronize_session=False)   # retired years
+        if _mc_key():
+            _mc_version(session)
         if 0 not in years and session.query(HistSeries.id).filter(HistSeries.year == 0).first():
             # Media Cloud now covers GDELT's window too: drop the GDELT run so no story is counted twice
             w0 = _window()[0].isoformat()
@@ -392,11 +417,16 @@ def pending(session):
     from engine import reality as R
     ok = session.query(HistSeries).filter(HistSeries.status != "ERROR")
     if _mc_key():
+        m = session.query(HistSeries.series).filter(HistSeries.brand == "__mc_query").first()
+        if not m or m[0] != str(MC_QUERY_V):
+            return True
         if ok.filter(HistSeries.year.in_(MC_YEARS)).count() < len(R.BRANDS) * len(MC_YEARS):
             return True
     elif ok.filter(HistSeries.year == 0, HistSeries.ts >= time.time() - 7 * 86400).count() < len(R.BRANDS):
         return True
-    return session.query(HistEpisode.id).filter(HistEpisode.status == "NEW").first() is not None
+    if session.query(HistEpisode.id).filter(HistEpisode.status == "NEW").first() is not None:
+        return True
+    return any("HTTP 5" in (e or "") for (e,) in session.query(HistEpisode.error).filter(HistEpisode.status == "ERROR").all())
 
 
 def resume():

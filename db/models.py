@@ -591,6 +591,7 @@ class StoryVoices(Base):
     concentration = Column(Float, nullable=True)     # share of engagement from the top 3 accounts, 0…1
     top_handle    = Column(String(120), nullable=True)
     status        = Column(String(12), nullable=False, default="OK")
+    checked       = Column(Integer, nullable=True)   # 1 = posts read by the AI, only ones about the story kept
 
 
 class VideoComments(Base):
@@ -608,6 +609,7 @@ class VideoComments(Base):
     complaints = Column(Integer, nullable=True)
     jokes      = Column(Integer, nullable=True)
     sample     = Column(Text, nullable=True)      # JSON: a few complaining comments (moderators only)
+    checked    = Column(Integer, nullable=True)   # 1 = the video was read by the AI as about the story (1 Dec 2026)
     status     = Column(String(12), nullable=False, default="OK")
 
 
@@ -725,6 +727,7 @@ class StoryBridges(Base):
     big_accounts  = Column(Integer, nullable=True)      # sampled authors with 10k+ followers
     graph         = Column(Text, nullable=True)         # JSON nodes/edges for the story page's spread view
     status        = Column(String(12), nullable=False, default="OK")
+    checked       = Column(Integer, nullable=True)   # 1 = posts read by the AI, only ones about the story kept
 
 
 # tipping, the scientific version (engine/transitions.py) — its table is created with the others

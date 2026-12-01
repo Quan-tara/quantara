@@ -1632,7 +1632,7 @@ function renderVideoBuzz(y) {
         <div class="stat"><span class="lbl">Comments</span><span class="v">${fmtViews(L.comments)}</span></div>
       </div>
       ${ser.length > 1 ? `<div class="buzz-bars">${bars}</div>` : ""}
-      <div class="bd-note">Videos about “${esc(L.query || "")}”, checked ${esc(when(L.ts))}. Shown for testing — it doesn't affect the score.</div>
+      <div class="bd-note">Videos found with “${esc(L.query || "")}” that the AI read as about this story, checked ${esc(when(L.ts))}. 6+ count as people talking beyond the news; they don't affect the score.</div>
       ${(L.sample || []).length ? `<div class="lbl" style="margin-top:4px">Most-viewed videos · moderators</div>
         ${L.sample.map(p => `<div class="li" style="padding:6px 0"><span style="font-size:12px">${esc(p.text)}</span>
           <div class="m"><span>${esc(p.handle || "")}</span><span>▶ ${fmtViews(p.views)}</span><span>♥ ${fmtViews(p.likes)}</span>${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" style="font-size:10px">open</a>` : ""}</div></div>`).join("")}` : ""}`}
@@ -1662,7 +1662,7 @@ async function loadBuzz(sid) {
         <div class="stat"><span class="lbl">Replies</span><span class="v">${L.replies}</span></div>
       </div>
       ${ser.length > 1 ? `<div class="buzz-bars">${bars}</div>` : ""}
-      <div class="bd-note">Posts mentioning “${esc(L.query || "")}”, checked ${esc(when(L.ts))}. Shown for testing — it doesn't affect the score.</div>
+      <div class="bd-note">Posts found with “${esc(L.query || "")}” that the AI read as about this story, checked ${esc(when(L.ts))}. 5+ count as people talking beyond the news; they don't affect the score.</div>
       ${(L.sample || []).length ? `<div class="lbl" style="margin-top:4px">Most-liked posts · moderators</div>
         ${L.sample.map(p => `<div class="li" style="padding:6px 0"><span style="font-size:12px">${esc(p.text)}</span>
           <div class="m"><span>♥ ${p.likes}</span><span>↻ ${p.reposts}</span>${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener" style="font-size:10px">open</a>` : ""}</div></div>`).join("")}` : ""}`}

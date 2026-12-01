@@ -89,7 +89,8 @@ def run(session, rows):
                 .order_by(VideoComments.ts.desc()).first())
         if last and time.time() - last[0] < RECHECK_H * 3600:
             continue
-        rec = VideoComments(video_id=vid, sid=sid, brand=(brand or "")[:60] or None, ts=time.time(), title=(title or "")[:300])
+        rec = VideoComments(video_id=vid, sid=sid, brand=(brand or "")[:60] or None, ts=time.time(), title=(title or "")[:300],
+                            checked=1)               # videos come only from AI-checked story searches (1 Dec 2026)
         try:
             sc = score(read(vid))
             rec.comments, rec.complaints, rec.jokes, rec.sample = sc["comments"], sc["complaints"], sc["jokes"], json.dumps(sc["sample"])

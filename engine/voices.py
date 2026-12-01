@@ -95,9 +95,14 @@ def run_checks(session, rows):
             try:
                 posts = [p for p in _search_posts(f'"{terms[0]}"')
                          if S._matches((p.get("record") or {}).get("text"), terms[1])]
-                m = measure(posts)
-                rec.posts, rec.authors, rec.concentration, rec.top_handle = (m["posts"], m["authors"],
-                                                                             m["concentration"], m["top_handle"])
+                posts = S.about_posts(r["sid"], r.get("title"), r.get("company"), posts)
+                if posts is None:
+                    rec.status = "UNCHECKED"          # AI not available: nothing counted from unchecked posts
+                else:
+                    m = measure(posts)
+                    rec.posts, rec.authors, rec.concentration, rec.top_handle = (m["posts"], m["authors"],
+                                                                                 m["concentration"], m["top_handle"])
+                    rec.checked = 1
             except Exception as e:
                 rec.status = "ERROR"
                 print(f"⚠️ voices: {e}")

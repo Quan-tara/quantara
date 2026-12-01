@@ -101,6 +101,18 @@ def _item(p):
             "at": p.get("indexedAt")}
 
 
+def about_posts(sid, title, company, posts, ask=None):
+    """Raw Bluesky posts → only those the AI read as about this story (engine/relevance), or None when the AI
+    could not check. The ONE gate every part of the site uses before a post is counted, drawn or shown
+    (buzz panel, ✅ beyond the news, spread graph, bridges, who spreads it) — 1 Dec 2026."""
+    from engine.relevance import about_story
+    texts = [((p.get("record") or {}).get("text") or "") for p in posts]
+    flags = about_story(sid, title, company, texts, ask)
+    if flags is None:
+        return None
+    return [p for p, ok in zip(posts, flags) if ok]
+
+
 def summarize(items):
     """Counts and the 5 most-liked posts, from a list of _item dicts."""
     top = sorted(items, key=lambda x: x["likes"] + 2 * x["reposts"], reverse=True)[:5]
@@ -141,8 +153,8 @@ def query_for(title_list, company):
 
 
 def _check(session, sid, titles, company, check=True, ask=None):
-    """check = listed story: every found post is read by the AI (engine/relevance) and only posts about this
-    story are counted and shown (1 Dec 2026). Candidates are searched without it (they never count)."""
+    """Every found post is read by the AI (engine/relevance) and only posts about this story are counted and
+    shown (1 Dec 2026). Unchecked results are stored as UNCHECKED and nothing reads them."""
     q = query_for(titles, company)
     terms = story_terms(titles, company)
     rec = SocialSignal(sid=sid, ts=time.time(), source="bluesky", query=q)
@@ -206,7 +218,7 @@ def run_social_checks():
         done = 0
         jobs = [j for j in jobs if query_for(j[1], j[2])]       # only stories with a clear company
         for sid, titles, company, listed in jobs[:MAX_SEARCHES_RUN]:
-            rec = _check(session, sid, titles, company, check=listed)
+            rec = _check(session, sid, titles, company)          # listed stories first in `jobs`: they get the AI budget first
             done += 1
             if rec.status == "ERROR" and time.time() < _state["blocked_until"]:
                 print(f"⏸ Bluesky paused {BACKOFF_MIN} min: {rec.error}")
@@ -224,7 +236,7 @@ def buzz_for(session, sid, moderator=False, hours=48):
     rows = (session.query(SocialSignal).filter(SocialSignal.sid == sid, SocialSignal.source == "bluesky",
                                                SocialSignal.ts >= time.time() - hours * 3600)
             .order_by(SocialSignal.ts).all())
-    rows = [r for r in rows if r.checked or r.status != "OK"]     # 1 Dec 2026: unchecked keyword matches are not shown
+    rows = [r for r in rows if r.status not in ("OLD", "UNCHECKED")]   # 1 Dec 2026: only AI-checked results are shown
     ok = [r for r in rows if r.status == "OK"]
     latest = rows[-1] if rows else None
     out = {"configured": configured(),

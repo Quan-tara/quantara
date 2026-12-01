@@ -279,7 +279,9 @@ def replay(session, arenas=CAL_ARENAS, include_open=False, since=None):
     done = list(started.values()) if include_open else [c for c in started.values() if c["done"]]
     social = {}
     for sid, src, ts, posts in session.query(SocialSignal.sid, SocialSignal.source, SocialSignal.ts,
-                                             SocialSignal.posts).filter(SocialSignal.status == "OK").all():
+                                             SocialSignal.posts).filter(SocialSignal.status.in_(("OK", "OLD"))).all():
+        # (calibration history keeps the pre-1-Dec keyword results: their posts were not stored, so they can't be
+        # re-read; live bets and every page use AI-checked results only)
         if (posts or 0) >= (TALK_VIDEOS if src == "youtube" else TALK_POSTS):
             social.setdefault(sid, []).append(ts)
     spikes = {}

@@ -16,12 +16,14 @@ import hashlib
 import time
 
 MAX_ITEMS = 30
-DAILY_CALLS = 150
+DAILY_CALLS = 400
 
 _PROMPT = """A news story: "{title}" (company: {company}).
 
-Below are social media posts / video titles that mention the company. Which of them are about THIS story — the
-same event, claim or topic — and not just about the company in general or something else?
+Below are social media posts / video titles that mention the company. Which of them are about THIS story — they
+react to, share or discuss the same event or claim? Be strict: a post that only names the company, or shares a
+common word with the headline (employees, never, price…), but is about something else is NOT about this story.
+When unsure, leave it out.
 
 {items}
 

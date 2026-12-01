@@ -104,8 +104,8 @@ def _units_today(session):
 
 
 def _check(session, sid, query, terms, title=None, check=True, ask=None):
-    """check = listed story: every found video is read by the AI (engine/relevance) together with the story's
-    headline; only videos about this story are counted and shown (1 Dec 2026)."""
+    """Every found video is read by the AI (engine/relevance) together with the story's headline; only videos
+    about this story are counted and shown (1 Dec 2026)."""
     rec = SocialSignal(sid=sid, ts=time.time(), source="youtube", query=query)
     try:
         company, words = terms
@@ -182,7 +182,7 @@ def run_youtube_checks():
         jobs = [j for j in jobs if j[2]][:min(MAX_SEARCHES_RUN, room)]
         done = []
         for sid, q, terms, title, listed in jobs:
-            rec = _check(session, sid, q, terms, title=title, check=listed)
+            rec = _check(session, sid, q, terms, title=title)
             done.append(rec)
             if rec.status == "ERROR" and time.time() < _state["blocked_until"]:
                 print(f"⏸ YouTube paused {BACKOFF_MIN // 60} h: {rec.error}")
@@ -203,7 +203,7 @@ def video_buzz_for(session, sid, moderator=False, hours=96):
     rows = (session.query(SocialSignal).filter(SocialSignal.sid == sid, SocialSignal.source == "youtube",
                                                SocialSignal.ts >= time.time() - hours * 3600)
             .order_by(SocialSignal.ts).all())
-    rows = [r for r in rows if r.checked or r.status != "OK"]     # 1 Dec 2026: unchecked keyword matches are not shown
+    rows = [r for r in rows if r.status not in ("OLD", "UNCHECKED")]   # 1 Dec 2026: only AI-checked results are shown
     ok = [r for r in rows if r.status == "OK"]
     latest = rows[-1] if rows else None
     out = {"configured": configured(), "series": [[r.ts, r.reposts] for r in ok], "latest": None}

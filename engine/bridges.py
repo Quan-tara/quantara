@@ -151,9 +151,14 @@ def run(session):
             try:
                 posts = [p for p in _search_posts(f'"{terms[0]}"')
                          if S._matches((p.get("record") or {}).get("text"), terms[1])]
-                m = measure(posts)
-                for k, v in m.items():
-                    setattr(rec, k, v)
+                posts = S.about_posts(n.sid, snap.get("listed_title") or n.title, brand, posts)
+                if posts is None:
+                    rec.status = "UNCHECKED"          # AI not available: nothing drawn from unchecked posts
+                else:
+                    m = measure(posts)
+                    for k, v in m.items():
+                        setattr(rec, k, v)
+                    rec.checked = 1
             except Exception as e:
                 rec.status = "ERROR"
                 print(f"⚠️ bridges {n.sid}: {e}")

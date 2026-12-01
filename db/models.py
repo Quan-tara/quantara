@@ -311,6 +311,7 @@ class SocialSignal(Base):
     status  = Column(String(12), nullable=False, default="OK")   # OK | ERROR
     error   = Column(String(300), nullable=True)
     sample  = Column(Text, nullable=True)         # JSON: most-liked posts (moderators only)
+    checked = Column(Integer, nullable=True)      # 1 = every post was read by the AI and only ones about the story kept
 
 
 class BacktestResult(Base):

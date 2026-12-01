@@ -68,6 +68,14 @@ async def startup_event():
             "ALTER TABLE story_bridges ADD COLUMN IF NOT EXISTS graph TEXT",
             "ALTER TABLE miss_events ADD COLUMN IF NOT EXISTS why VARCHAR(12)",
             "ALTER TABLE social_signals ADD COLUMN IF NOT EXISTS checked INTEGER",
+            "ALTER TABLE story_voices ADD COLUMN IF NOT EXISTS checked INTEGER",
+            "ALTER TABLE story_bridges ADD COLUMN IF NOT EXISTS checked INTEGER",
+            # 1 Dec 2026: results from the old keyword-only searches are retired; only AI-checked ones are read
+            "UPDATE social_signals SET status = 'OLD' WHERE status = 'OK' AND checked IS NULL",
+            "UPDATE story_voices SET status = 'OLD' WHERE status = 'OK' AND checked IS NULL",
+            "UPDATE story_bridges SET status = 'OLD' WHERE status = 'OK' AND checked IS NULL",
+            "ALTER TABLE video_comments ADD COLUMN IF NOT EXISTS checked INTEGER",
+            "UPDATE video_comments SET status = 'OLD' WHERE status = 'OK' AND checked IS NULL AND sid IS NOT NULL",
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
         ]
         for _sql in _migrations:

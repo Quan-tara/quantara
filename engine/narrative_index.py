@@ -638,7 +638,9 @@ def group_stories(articles, same=None):
     out = []
     for s in stories:
         m = s["members"]
-        outlets = sorted({x["source"] for x in m})
+        from engine.network import independent_outlets
+        raw_outlets = sorted({x["source"] for x in m})
+        outlets = independent_outlets(m) or raw_outlets      # 1 Dec 2026: reprints / aggregator copies count once
         regions = sorted({x["region"] for x in m})
         severity = max(x["severity"] for x in m)
         negativity = sum(x["negativity"] for x in m) / len(m)
@@ -669,6 +671,7 @@ def group_stories(articles, same=None):
             "ts":         max(x["ts"] for x in m),
             "first_ts":   min(x["ts"] for x in m),
             "outlets":    n_out,
+            "outlets_raw": len(raw_outlets),
             "outlets_eff": n_eff,
             "articles":   len(m),
             "regions":    regions,

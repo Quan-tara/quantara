@@ -152,6 +152,12 @@ def outlets_now(n):
 
 
 def new_outlets(articles, since):
+    """Independent outlets whose first own story came after `since` (reprints count once, with the original)."""
+    from engine.network import independent_since
+    return independent_since(articles, since)
+
+
+def _new_outlets_raw(articles, since):
     """Outlets whose FIRST article came after `since`."""
     first = {}
     for a in articles or []:

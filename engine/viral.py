@@ -163,7 +163,7 @@ def list_new(session, stories, now, arena="everyday"):
             continue
         closes = now + VIRAL_DAYS * 86400
         from engine.social_first import shown
-        bet = {"kind": "tip", "viral": True, "rule_v": VIRAL_RULE_V, "company": shown(brand), "start": o,
+        bet = {"kind": "tip", "viral": True, "rule_v": VIRAL_RULE_V, "outlets_v": 2, "company": shown(brand), "start": o,
                "target": max(VIRAL_MIN, o + VIRAL_GROWTH), "talk": False, "tipped": False, "closes_at": closes,
                "rule": {"outlets": VIRAL_MIN, "growth": VIRAL_GROWTH, "days": VIRAL_DAYS, "rate": rl.get("rate"),
                         "provisional": rl.get("provisional", True)}}

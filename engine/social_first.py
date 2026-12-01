@@ -221,7 +221,8 @@ def absorb(n, stories):
         if retitled:
             n.snapshot = json.dumps(snap)
         return retitled
-    snap["outlet_names"] = sorted({a["source"] for a in snap["articles"] if a.get("source")})
+    from engine.network import independent_outlets
+    snap["outlet_names"] = independent_outlets(snap["articles"])
     snap["outlets"] = len(snap["outlet_names"])
     n.snapshot = json.dumps(snap)
     print(f"📰 Story {n.sid} ({brand}): {added} news article(s) picked up — {snap['outlets']} outlets now")

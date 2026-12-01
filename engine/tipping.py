@@ -179,7 +179,7 @@ def social_tip(session, n, snap, b, now=None):
 
 def make_bet(s, closes_at, rl):
     cur = int(max(s.get("outlets") or 0, len(s.get("all_outlets") or [])))
-    return {"kind": "tip", "company": s.get("company"), "start": cur, "target": target_for(cur, rl),
+    return {"kind": "tip", "company": s.get("company"), "start": cur, "target": target_for(cur, rl), "outlets_v": 2,
             "rule": {"outlets": rl["outlets"], "growth": rl["growth"], "days": rl["days"], "rate": rl.get("rate"),
                      "provisional": rl["provisional"]}, "talk": False, "tipped": False}
 
@@ -199,7 +199,9 @@ def chance(n, now=None):
     cur = outlets_now(n)
     need = b["target"] - cur
     arts = _snap(n).get("articles")
-    pace = new_outlets(arts, now - 12 * 3600) / 12.0
+    # pace = new independent outlets in the last 12 h, counting only those that came AFTER the listing (1 Dec 2026:
+    # the outlets that got a story listed made every fresh story look fast — Taco Bell showed YES 75%)
+    pace = new_outlets(arts, max(now - 12 * 3600, n.listed_at or 0)) / 12.0
     # a slow burn still counts a little: half the story's average pace since it was listed
     since_h = max(12.0, (now - (n.listed_at or now)) / 3600)
     pace = max(pace, 0.5 * max(0, cur - int(b.get("start") or 0)) / since_h)

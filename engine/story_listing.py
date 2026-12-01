@@ -57,7 +57,8 @@ def _clean_snapshot(snap, lead):
     if changed:
         snap["articles"] = keep
         if len(keep) != len(arts):
-            snap["outlet_names"] = sorted({a["source"] for a in keep})
+            from engine.network import independent_outlets
+            snap["outlet_names"] = independent_outlets(keep)
             snap["outlets"] = len(snap["outlet_names"])
             if any(a.get("region") for a in keep):
                 snap["regions"] = sorted({a["region"] for a in keep if a.get("region")})
@@ -87,13 +88,15 @@ def _snapshot(s, old=None, lead=None):
             arts[(a["title"], a["source"])] = a
     dropped = any(other(a) for a in (old or {}).get("articles", []) + list(s.get("members", [])))
     arts = sorted(arts.values(), key=lambda a: a["ts"], reverse=True)[:MAX_ARTICLES]
-    if dropped:          # rebuild the outlet list from the articles we really keep
-        outlets = sorted({a["source"] for a in arts})
-    else:
-        outlets = sorted(set((old or {}).get("outlet_names", [])) | set(s.get("all_outlets") or []))
+    # independent outlets only (1 Dec 2026): from the articles we keep, plus this reading's own count (it may see
+    # older articles than the MAX_ARTICLES we store). Old lists are not carried over: they counted reprints.
+    from engine.network import independent_outlets
+    outlets = independent_outlets(arts)
+    if not dropped:
+        outlets = sorted(set(outlets) | set(s.get("all_outlets") or []))
     return {
         **kept,
-        "outlets": len(outlets) if dropped else max(len(outlets), s.get("outlets", 0)),
+        "outlets": len(outlets),
         "outlet_names": outlets,
         "articles": arts,
         # current regions only (older readings may carry tags from before the outlet-based fix)
@@ -521,6 +524,11 @@ def update_listings(stories, session, now=None, arena="food"):
         except Exception as e:
             session.rollback()
             print(f"⚠️ tip recheck error: {e}")
+        try:                                      # 1 Dec 2026: listings made while reprints counted as outlets
+            recheck_outlets(session, now, arena)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ outlet recheck error: {e}")
         try:                                      # 28 Nov 2026: viral stories that turned into trouble
             from engine.viral import escalate as _viral_escalate
             _viral_escalate(session, stories, now, arena)
@@ -643,6 +651,56 @@ def recheck_tip(session, now, arena=None):
         _settle(session, n.sid, refund=True)
         n_done += 1
         print(f"🧹 Story delisted (stricter rule)  {n.sid}  {t[:70]}  — {why}")
+    if n_done:
+        session.flush()
+    return n_done
+
+
+OUTLETS_V = 2      # 1 Dec 2026: outlets counted independently (reprints / aggregator copies once)
+
+
+def recheck_outlets(session, now, arena=None):
+    """Stories listed while reprints still counted as outlets are recounted once from their stored articles:
+    one that had fewer independent outlets at listing than its rule needs is delisted (bets refunded) — McDonald's
+    'never order' (NY Post + its Yahoo copy) and Taco Bell 'wet tacos' (SheFinds + its NewsBreak copy). The
+    others keep their bet, with start and target recounted the same way. Skips tipped stories and stories
+    that started on Bluesky (people talking is how they were listed)."""
+    from engine.network import independent_outlets
+    from engine.tipping import target_for
+    q = session.query(Narrative).filter(Narrative.status == "LISTED")
+    if arena:
+        q = _arena_filter(q, arena)
+    n_done = 0
+    for n in q.all():
+        snap = json.loads(n.snapshot or "{}")
+        b = snap.get("bet") or {}
+        if b.get("kind") != "tip" or b.get("outlets_v", 1) >= OUTLETS_V:
+            continue
+        arts = snap.get("articles") or []
+        snap["outlet_names"] = independent_outlets(arts)
+        snap["outlets"] = len(snap["outlet_names"])
+        if b.get("tipped") or snap.get("origin") in ("social", "bluesky", "escalated") or b.get("escalated_from"):
+            b["outlets_v"] = OUTLETS_V
+            n.snapshot = json.dumps(snap)
+            continue
+        at_listing = len(independent_outlets([a for a in arts if (a.get("ts") or 0) <= (n.listed_at or now)]))
+        if b.get("viral"):
+            from engine.viral import VIRAL_MIN_OUTLETS, VIRAL_MIN, VIRAL_GROWTH
+            need, target = VIRAL_MIN_OUTLETS, max(VIRAL_MIN, at_listing + VIRAL_GROWTH)
+        else:
+            need = rules_for(n.arena)["outlets"]
+            target = target_for(at_listing, b.get("rule") or {"outlets": need, "growth": 2})
+        if at_listing < need:
+            n.status, n.closed_at = "DELISTED", now
+            snap["delisted"] = {"at": now, "why": f"only {at_listing} outlet(s) with their own story when listed — "
+                                                  f"the others were reprints (outlets counted independently, 1 Dec 2026)"}
+            n.snapshot = json.dumps(snap)
+            _settle(session, n.sid, refund=True)
+            n_done += 1
+            print(f"🧹 Story delisted (reprints counted as outlets)  {n.sid}  {(n.title or '')[:70]}")
+            continue
+        b["start"], b["target"], b["outlets_v"] = at_listing, target, OUTLETS_V
+        n.snapshot = json.dumps(snap)
     if n_done:
         session.flush()
     return n_done

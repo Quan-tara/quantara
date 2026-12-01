@@ -55,6 +55,19 @@ def syndication(articles):
     return {"outlets": len(seen_outlets), "independent": len(out), "reprints": reprints, "groups": out}
 
 
+def independent_outlets(articles):
+    """THE outlet count of the whole site (1 Dec 2026): outlets that wrote their own story. A reprint or an
+    aggregator copy (Yahoo / NewsBreak / MSN republishing the same headline) counts once, with its original —
+    one newsroom is one outlet, however many apps carry it. Used for listing, tipping, going viral, the score's
+    reach and the pace of new outlets. → sorted outlet names of the originals."""
+    return sorted({g["original"]["source"] for g in syndication(articles)["groups"]})
+
+
+def independent_since(articles, since):
+    """How many independent outlets wrote their first story after `since`."""
+    return sum(1 for g in syndication(articles)["groups"] if (g["original"].get("ts") or 0) >= since)
+
+
 # ─────────────────────────── diffusion: who passed it to whom ───────────────────────────
 BROADCAST_MAX = 2.0       # structural virality of a star (one source, everyone hears it directly) ≈ 2
 VIRAL_MIN = 2.5           # ≥ this, with 3+ generations: person-to-person spread

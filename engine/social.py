@@ -80,25 +80,33 @@ def search(query, hours=24, must=None):
     brand_total = len(posts)
     if must:
         posts = [p for p in posts if _matches((p.get("record") or {}).get("text"), must)]
-    likes = sum(p.get("likeCount") or 0 for p in posts)
-    reposts = sum((p.get("repostCount") or 0) + (p.get("quoteCount") or 0) for p in posts)
-    replies = sum(p.get("replyCount") or 0 for p in posts)
-    top = sorted(posts, key=lambda p: (p.get("likeCount") or 0) + 2 * (p.get("repostCount") or 0), reverse=True)[:5]
-    sample = []
-    for p in top:
-        handle = (p.get("author") or {}).get("handle", "")
-        rkey = (p.get("uri") or "").rsplit("/", 1)[-1]
-        sample.append({"text": ((p.get("record") or {}).get("text") or "")[:280], "handle": handle,
-                       "likes": p.get("likeCount") or 0, "reposts": p.get("repostCount") or 0,
-                       "url": f"https://bsky.app/profile/{handle}/post/{rkey}" if handle and rkey else None,
-                       "at": p.get("indexedAt")})
-    return {"posts": len(posts), "likes": likes, "reposts": reposts, "replies": replies, "sample": sample,
-            "brand_total": brand_total,
+    items = [_item(p) for p in posts]
+    out = summarize(items)
+    sample = out["sample"]
+    return {**out, "brand_total": brand_total, "items": items,
             "texts": [((p.get("record") or {}).get("text") or "")[:300] for p in posts],
             "handles": [((p.get("author") or {}).get("handle") or "") for p in posts],          # who posted (celebrity check)
             "engagement": [(p.get("likeCount") or 0) + 2 * ((p.get("repostCount") or 0) + (p.get("quoteCount") or 0))
                            for p in posts],
             "top_post": sample[0] if sample else None}
+
+
+def _item(p):
+    handle = (p.get("author") or {}).get("handle", "")
+    rkey = (p.get("uri") or "").rsplit("/", 1)[-1]
+    return {"text": ((p.get("record") or {}).get("text") or "")[:280], "handle": handle,
+            "likes": p.get("likeCount") or 0, "reposts": p.get("repostCount") or 0,
+            "quotes": p.get("quoteCount") or 0, "replies": p.get("replyCount") or 0,
+            "url": f"https://bsky.app/profile/{handle}/post/{rkey}" if handle and rkey else None,
+            "at": p.get("indexedAt")}
+
+
+def summarize(items):
+    """Counts and the 5 most-liked posts, from a list of _item dicts."""
+    top = sorted(items, key=lambda x: x["likes"] + 2 * x["reposts"], reverse=True)[:5]
+    return {"posts": len(items), "likes": sum(x["likes"] for x in items),
+            "reposts": sum(x["reposts"] + x["quotes"] for x in items), "replies": sum(x["replies"] for x in items),
+            "sample": [{k: x[k] for k in ("text", "handle", "likes", "reposts", "url", "at")} for x in top]}
 
 
 # words from our own Bluesky-story titles ("named in viral boycott lists online", "complaints surge") — they
@@ -132,7 +140,9 @@ def query_for(title_list, company):
     return f'"{t[0]}" + ' + "/".join(t[1]) if t else None
 
 
-def _check(session, sid, titles, company):
+def _check(session, sid, titles, company, check=True, ask=None):
+    """check = listed story: every found post is read by the AI (engine/relevance) and only posts about this
+    story are counted and shown (1 Dec 2026). Candidates are searched without it (they never count)."""
     q = query_for(titles, company)
     terms = story_terms(titles, company)
     rec = SocialSignal(sid=sid, ts=time.time(), source="bluesky", query=q)
@@ -141,8 +151,19 @@ def _check(session, sid, titles, company):
     else:
         try:
             res = search(f'"{terms[0]}"', must=terms[1])
-            rec.posts, rec.likes, rec.reposts, rec.replies = res["posts"], res["likes"], res["reposts"], res["replies"]
-            rec.sample = json.dumps(res["sample"])
+            items = res.get("items") or []
+            if check:
+                from engine.relevance import about_story, status as rs
+                flags = about_story(sid, titles[0], terms[0], [x["text"] for x in items], ask)
+                if flags is None:
+                    rec.status, rec.error = "UNCHECKED", ("posts not checked for relevance: " + str(rs()["last_error"]))[:300]
+                    items = []
+                else:
+                    items = [x for x, ok in zip(items, flags) if ok]
+                    rec.checked = 1
+            out = summarize(items)
+            rec.posts, rec.likes, rec.reposts, rec.replies = out["posts"], out["likes"], out["reposts"], out["replies"]
+            rec.sample = json.dumps(out["sample"])
         except Exception as e:
             rec.status, rec.error = "ERROR", str(e)[:300]
             if "HTTP 429" in str(e) or "login" in str(e):
@@ -171,7 +192,7 @@ def run_social_checks():
             if now - last.get(n.sid, 0) >= LISTED_EVERY_MIN * 60:
                 snap = json.loads(n.snapshot or "{}")
                 titles = [a["title"] for a in snap.get("articles", [])][:20] or [n.title]
-                jobs.append((n.sid, titles, snap.get("company")))
+                jobs.append((n.sid, titles, snap.get("company"), True))
         # strongest unlisted candidates of the food & drink arena
         import sqlalchemy as sa
         row = session.execute(sa.text("SELECT story_index FROM arena_readings WHERE arena = 'everyday' "
@@ -181,11 +202,11 @@ def run_social_checks():
                            key=lambda x: x.get("score") or 0, reverse=True)[:CANDIDATES_PER_RUN]
             for x in cands:
                 if now - last.get(x["sid"], 0) >= CANDIDATE_EVERY_MIN * 60:
-                    jobs.append((x["sid"], [x["title"]], x.get("company")))
+                    jobs.append((x["sid"], [x["title"]], x.get("company"), False))
         done = 0
         jobs = [j for j in jobs if query_for(j[1], j[2])]       # only stories with a clear company
-        for sid, titles, company in jobs[:MAX_SEARCHES_RUN]:
-            rec = _check(session, sid, titles, company)
+        for sid, titles, company, listed in jobs[:MAX_SEARCHES_RUN]:
+            rec = _check(session, sid, titles, company, check=listed)
             done += 1
             if rec.status == "ERROR" and time.time() < _state["blocked_until"]:
                 print(f"⏸ Bluesky paused {BACKOFF_MIN} min: {rec.error}")
@@ -203,6 +224,7 @@ def buzz_for(session, sid, moderator=False, hours=48):
     rows = (session.query(SocialSignal).filter(SocialSignal.sid == sid, SocialSignal.source == "bluesky",
                                                SocialSignal.ts >= time.time() - hours * 3600)
             .order_by(SocialSignal.ts).all())
+    rows = [r for r in rows if r.checked or r.status != "OK"]     # 1 Dec 2026: unchecked keyword matches are not shown
     ok = [r for r in rows if r.status == "OK"]
     latest = rows[-1] if rows else None
     out = {"configured": configured(),

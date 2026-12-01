@@ -79,17 +79,21 @@ def search(query, must=None, brand=None):
         vids = [x for x in vids if _matches(((x.get("snippet") or {}).get("title") or "") + " " +
                                             ((x.get("snippet") or {}).get("description") or ""), b)]
     num = lambda x, k: int((x.get("statistics") or {}).get(k) or 0)
-    views = sum(num(x, "viewCount") for x in vids)
-    likes = sum(num(x, "likeCount") for x in vids)
-    comments = sum(num(x, "commentCount") for x in vids)
-    top = sorted(vids, key=lambda x: num(x, "viewCount"), reverse=True)[:5]
-    sample = [{"text": (x.get("snippet") or {}).get("title", "")[:200],
-               "handle": (x.get("snippet") or {}).get("channelTitle", ""),
-               "views": num(x, "viewCount"), "likes": num(x, "likeCount"),
-               "comments": num(x, "commentCount"),
-               "url": f"https://www.youtube.com/watch?v={x['id']}",
-               "at": (x.get("snippet") or {}).get("publishedAt")} for x in top]
-    return {"videos": len(vids), "views": views, "likes": likes, "comments": comments, "sample": sample}
+    items = [{"text": (x.get("snippet") or {}).get("title", "")[:200],
+              "desc": ((x.get("snippet") or {}).get("description") or "")[:200],
+              "handle": (x.get("snippet") or {}).get("channelTitle", ""),
+              "views": num(x, "viewCount"), "likes": num(x, "likeCount"),
+              "comments": num(x, "commentCount"),
+              "url": f"https://www.youtube.com/watch?v={x['id']}",
+              "at": (x.get("snippet") or {}).get("publishedAt")} for x in vids]
+    return {**summarize(items), "items": items}
+
+
+def summarize(items):
+    top = sorted(items, key=lambda x: x["views"], reverse=True)[:5]
+    return {"videos": len(items), "views": sum(x["views"] for x in items), "likes": sum(x["likes"] for x in items),
+            "comments": sum(x["comments"] for x in items),
+            "sample": [{k: x[k] for k in ("text", "handle", "views", "likes", "comments", "url", "at")} for x in top]}
 
 
 def _units_today(session):
@@ -99,13 +103,27 @@ def _units_today(session):
     return n * UNITS_PER_CHECK
 
 
-def _check(session, sid, query, terms):
+def _check(session, sid, query, terms, title=None, check=True, ask=None):
+    """check = listed story: every found video is read by the AI (engine/relevance) together with the story's
+    headline; only videos about this story are counted and shown (1 Dec 2026)."""
     rec = SocialSignal(sid=sid, ts=time.time(), source="youtube", query=query)
     try:
         company, words = terms
         res = search(f'"{company}" {words[0]}', must=words, brand=company)
-        rec.posts, rec.reposts, rec.likes, rec.replies = res["videos"], res["views"], res["likes"], res["comments"]
-        rec.sample = json.dumps(res["sample"])
+        items = res.get("items") or []
+        if check:
+            from engine.relevance import about_story, status as rs
+            flags = about_story(sid, title or query, company,
+                                [(x["text"] + (" — " + x["desc"] if x.get("desc") else "")) for x in items], ask)
+            if flags is None:
+                rec.status, rec.error = "UNCHECKED", ("videos not checked for relevance: " + str(rs()["last_error"]))[:300]
+                items = []
+            else:
+                items = [x for x, ok in zip(items, flags) if ok]
+                rec.checked = 1
+        out = summarize(items)
+        rec.posts, rec.reposts, rec.likes, rec.replies = out["videos"], out["views"], out["likes"], out["comments"]
+        rec.sample = json.dumps(out["sample"])
     except Exception as e:
         rec.status, rec.error = "ERROR", str(e)[:300]
         if "403" in str(e) or "429" in str(e) or "quota" in str(e).lower():
@@ -144,7 +162,7 @@ def run_youtube_checks():
             if now - last.get(n.sid, 0) >= LISTED_EVERY_MIN * 60:
                 snap = json.loads(n.snapshot or "{}")
                 titles = [a["title"] for a in snap.get("articles", [])][:20] or [n.title]
-                jobs.append((n.sid, titles, snap.get("company")))
+                jobs.append((n.sid, titles, snap.get("company"), True))
         import sqlalchemy as sa
         row = session.execute(sa.text("SELECT story_index FROM arena_readings WHERE arena = 'everyday' "
                                       "ORDER BY ts DESC LIMIT 1")).fetchone()
@@ -159,12 +177,12 @@ def run_youtube_checks():
                     continue
                 k += 1
                 if now - last.get(x["sid"], 0) >= CANDIDATE_EVERY_MIN * 60:
-                    jobs.append((x["sid"], [x["title"]], x.get("company")))
-        jobs = [(sid, query_for(t, c), story_terms(t, c)) for sid, t, c in jobs]
+                    jobs.append((x["sid"], [x["title"]], x.get("company"), False))
+        jobs = [(sid, query_for(t, c), story_terms(t, c), t[0], li) for sid, t, c, li in jobs]
         jobs = [j for j in jobs if j[2]][:min(MAX_SEARCHES_RUN, room)]
         done = []
-        for sid, q, terms in jobs:
-            rec = _check(session, sid, q, terms)
+        for sid, q, terms, title, listed in jobs:
+            rec = _check(session, sid, q, terms, title=title, check=listed)
             done.append(rec)
             if rec.status == "ERROR" and time.time() < _state["blocked_until"]:
                 print(f"⏸ YouTube paused {BACKOFF_MIN // 60} h: {rec.error}")
@@ -185,6 +203,7 @@ def video_buzz_for(session, sid, moderator=False, hours=96):
     rows = (session.query(SocialSignal).filter(SocialSignal.sid == sid, SocialSignal.source == "youtube",
                                                SocialSignal.ts >= time.time() - hours * 3600)
             .order_by(SocialSignal.ts).all())
+    rows = [r for r in rows if r.checked or r.status != "OK"]     # 1 Dec 2026: unchecked keyword matches are not shown
     ok = [r for r in rows if r.status == "OK"]
     latest = rows[-1] if rows else None
     out = {"configured": configured(), "series": [[r.ts, r.reposts] for r in ok], "latest": None}

@@ -360,9 +360,11 @@ def update_listings(stories, session, now=None, arena="food"):
             from engine.story_market import outlets_now as _on
             snap["bet"] = b_
             n.snapshot = json.dumps(snap)
-            if not b_.get("talk") and beyond_news(session, n.sid, b_.get("company") or lead, n.listed_at or now,
-                                                  title=_anchor(snap, n) or n.title):
-                b_["talk"] = True
+            # re-judged every run until the story tips (1 Dec 2026: an old ✅ from unrelated posts is taken back)
+            # (a story born on Bluesky keeps its ✅: people talking is how it started)
+            b_["talk"] = bool((b_.get("talk") and snap.get("origin") == "bluesky") or
+                              beyond_news(session, n.sid, b_.get("company") or lead, n.listed_at or now,
+                                          title=_anchor(snap, n) or n.title))
             cur = _on(n)
             if b_.get("talk") and cur >= b_["target"]:
                 b_.update({"tipped": True, "tipped_at": now, "tipped_outlets": cur, "tipped_by": "news",

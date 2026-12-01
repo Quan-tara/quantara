@@ -135,17 +135,15 @@ def _spike_about(words_json, title, company):
 
 
 def beyond_news(session, sid, company, since, title=None):
-    """Seen beyond the news since `since`: Bluesky posts or YouTube videos found for this story, or the
-    brand spiking on Bluesky with posts about this story's topic."""
-    from db.models import BrandBuzz, SocialSignal
+    """Seen beyond the news since `since`: Bluesky posts or YouTube videos ABOUT THIS STORY — each one read by the
+    AI against the headline (engine/relevance). 1 Dec 2026: before, any post naming the brand and one headline
+    word counted ("McDonald's" + "never"), and a brand's Bluesky spike counted on a single shared word; both
+    gave false ✅. Only relevance-checked searches count now."""
+    from db.models import SocialSignal
     for src, posts in (session.query(SocialSignal.source, SocialSignal.posts)
-                       .filter(SocialSignal.sid == sid, SocialSignal.status == "OK", SocialSignal.ts >= since).all()):
+                       .filter(SocialSignal.sid == sid, SocialSignal.status == "OK", SocialSignal.checked == 1,
+                               SocialSignal.ts >= since).all()):
         if (posts or 0) >= (TALK_VIDEOS if src == "youtube" else TALK_POSTS):
-            return True
-    c = _norm(company)
-    if c and title:
-        q = session.query(BrandBuzz.brand, BrandBuzz.words).filter(BrandBuzz.spike.is_(True), BrandBuzz.ts >= since).all()
-        if any((_norm(b) == c or (_norm(b) and _norm(b) in c)) and _spike_about(w, title, company) for b, w in q):
             return True
     return False
 

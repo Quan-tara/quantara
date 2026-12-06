@@ -695,7 +695,7 @@ function bars14(v, w = 112, h = 26) {
 function phaseLine(n) {
   const lbl = { spreading: "spreading", steady: "steady", fading: "fading", dormant: "quiet" }[n.phase] || n.phase || "new";
   if (n.reliable === false || (n.last_3d || 0) + (n.prev_3d || 0) < 4)   // too young or too few stories: no trend (engine/beliefs.epidemic)
-    return `<span class="phase">new</span><span style="font-size:11px;color:var(--muted)">too few stories for a trend yet</span>`;
+    return `<span class="phase">${n.phase === "dormant" ? "quiet" : "new"}</span><span style="font-size:11px;color:var(--muted)">too few stories for a trend yet</span>`;
   const pace = n.doubling_days ? ` · doubles every ${n.doubling_days} d` : n.half_life_days ? ` · halves every ${n.half_life_days} d` : "";
   return `<span class="phase ${n.phase || ""}">${lbl}</span><span class="mono" style="font-size:11px;color:var(--muted)">R ${n.r ?? "–"}${pace}</span>`;
 }

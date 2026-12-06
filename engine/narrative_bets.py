@@ -287,7 +287,14 @@ def check(session, now=None, judge="default"):
         from engine.audit import judge as _j, configured
         judge = _j if configured() else None
     done = 0
+    from engine.beliefs import exposure_proven
+    proven = exposure_proven(session, now)
     for nb in session.query(NarrativeBet).filter(NarrativeBet.status == "OPEN").all():
+        if nb.kind == "next" and not proven:          # "recorded before trusted": the brand guess has not proven itself
+            _settle(session, nb, None, {"why": "bets on a named brand are paused until our guess of which brands come next has "
+                                               "proven itself against what really happened — stakes returned"}, now, refund=True)
+            done += 1
+            continue
         links, b = _links(session, nb.belief_id, nb.opened_at, min(now, nb.closes_at))
         if b is None or b.retired:
             _settle(session, nb, None, {"why": "narrative removed" if b is None else
@@ -432,6 +439,15 @@ def _check_cross(session, nb, b, now, judge):
                     "posts": [(p.text or "")[:200] for p in ok_posts if (acc[p.did].followers or 0) >= C.BIG][:3],
                     "confirmed_by": "second model" if judge else "matching only"}
     return None
+
+
+def why_none(session, stories):
+    """In plain words, why a narrative has no open bet."""
+    if stories < MIN_STORIES:
+        return f"Bets open once a narrative has {MIN_STORIES} stories in 14 days — this one has {stories}."
+    if session.query(NarrativeBet).filter(NarrativeBet.status == "OPEN").count() >= MAX_OPEN:
+        return f"All {MAX_OPEN} bet places are taken right now; new bets open as others close."
+    return "Its bets open at the next reading (within 15 minutes)."
 
 
 def run(session, now=None):

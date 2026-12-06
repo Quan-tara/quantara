@@ -278,17 +278,29 @@ _NAME = """These belief sentences were read from news headlines and grouped toge
 about US food & drink companies):
 {items}
 1. Are they really one belief? (true / false)
-2. If yes: the belief in one sentence naming no brand, a 2-4 word name, and what it tells people to do (max 8 words).
+2. If yes:
+   claim: the belief in one sentence, naming no brand;
+   name: its title for ordinary people — how they would say it themselves, a short plain sentence, max 9 words and under
+         60 characters, no jargon or labels (good: "Companies charge you more when you have no choice", "Food companies hide
+         what made people sick"; bad: "Event Gouging Tactics", "Hidden Outbreak Details");
+   action: what it tells people to do (max 8 words).
 Answer JSON only: {{"one": true, "claim": "", "name": "", "action": ""}}"""
+NAME_V = 2      # 2 = plain-sentence titles (6 Dec 2026): every live narrative is named again once
 
 
 def rename(session, now=None, ask=None, max_calls=3):
-    """Name narratives again that grew a lot since they were named (or were never named from their stories)."""
+    """Name narratives again that grew a lot since they were named (or were never named from their stories). The title is
+    a plain sentence people would say, not a label."""
     from engine import beliefs as B
     now = now or time.time()
     r = row(session)
     d = json.loads(r.detail or "{}")
     mixed = d.get("mixed") or {}
+    if d.get("name_v") != NAME_V:                       # a new way of naming: every narrative is named again once
+        session.query(B.Belief).update({B.Belief.named_n: None}, synchronize_session=False)
+        d["name_v"] = NAME_V
+        r.detail = json.dumps(d)
+        session.commit()
     done = 0
     for b in (session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.retired.is_(None),
                                              B.Belief.last_ts >= now - 30 * 86400).all()):
@@ -297,8 +309,8 @@ def rename(session, now=None, ask=None, max_calls=3):
         ls = session.query(B.BeliefLink.extract).filter(B.BeliefLink.belief_id.in_(B._ids_into(session, b.id)),
                                                         B.BeliefLink.extract.isnot(None)).all()
         n = len(ls)
-        if n < 3 or (b.named_n and n < b.named_n * RENAME_GROW):
-            continue
+        if n < 1 or (b.named_n and (n < 3 or n < b.named_n * RENAME_GROW)):
+            continue                                  # never named from its stories → named now; else when it grew
         sents = list(dict.fromkeys(json.loads(e)["belief"] for (e,) in ls))[:14]
         if ask is None:
             from engine.narratives import ask_json as ask

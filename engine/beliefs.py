@@ -115,7 +115,8 @@ For each headline:
   belief: one sentence, the belief as people would retell it, about the industry or a kind of company, naming NO brand.
           Something people could argue about, not a neutral fact. Write it in general words, so that headlines with the same belief
           get nearly the same sentence.
-  name: 2-4 words naming that belief; action: what it tells people to do (max 8 words);
+  name: the belief as ordinary people would say it — a short plain sentence, max 9 words and under 60 characters, no jargon,
+        no brand (e.g. "Companies charge you more when you have no choice"); action: what it tells people to do (max 8 words);
   family: one of prices, shrinkflation, safety, boycott, workers, change, health, service, other;
   variant: the new twist this headline adds (max 10 words), or "".
   stance: "spreads" if the headline tells or supports the belief; "corrects" if it debunks, fact-checks, disproves or denies it
@@ -609,7 +610,9 @@ def _summary(session, b, now, links=None):
             "last_3d": d3, "prev_3d": p3, "trend": "new" if b.first_ts >= now - 3 * 86400 else
             ("growing" if d3 > p3 * 1.3 and d3 >= 2 else "fading" if d3 < p3 * 0.7 else "steady"),
             "per_day_14d": days, "epidemic": epidemic(days, (now - b.first_ts) / 86400), "life": _life(session, ids), "emotion": _emotion(session, ids),
-            "celebrity": _celeb(session, ids), "exposed": (latest_tick(session, b.id) or {}).get("exposed", []),
+            "celebrity": _celeb(session, ids),
+            "exposed": (latest_tick(session, b.id) or {}).get("exposed", []) if exposure_proven(session, now) else [],
+            "exposed_guess": (latest_tick(session, b.id) or {}).get("exposed", []),     # recorded, tested, not shown
             "variants": [{"text": l.variant, "brand": l.brand, "ts": l.ts} for l in links if l.variant][:8],
             "carriers": [{"sid": l.sid, "title": l.title, "brand": l.brand, "ts": l.ts} for l in links[:12]]}
 
@@ -1021,12 +1024,33 @@ def latest_tick(session, bid):
     return {"ts": t.ts, "exposed": json.loads(t.exposed or "[]"), "new_brands_7d": t.new_brands}
 
 
+EXPOSED_MIN_NAMED = 40       # brand guesses checked against what followed before they may be shown or bet on
+EXPOSED_MIN_HITS = 5
+EXPOSED_MIN_LIFT = 3.0       # …and they must come true at least 3× as often as a brand picked at random
+_proven = {"ts": 0.0, "value": None}
+
+
+def exposure_proven(session, now=None):
+    """'Recorded before trusted': the guess of which brands a narrative reaches next is shown and bet on only once it has
+    proven itself — enough guesses checked, and they came true clearly more often than chance. Cached for an hour."""
+    now = now or time.time()
+    if _proven["value"] is not None and now - _proven["ts"] < 3600:
+        return _proven["value"]
+    r = report(session, now)
+    ok = bool(r["exposed_named"] >= EXPOSED_MIN_NAMED and r["exposed_hit"] >= EXPOSED_MIN_HITS and r["chance_rate"]
+              and r["hit_rate"] is not None and r["hit_rate"] >= EXPOSED_MIN_LIFT * r["chance_rate"])
+    _proven.update(ts=now, value=ok)
+    return ok
+
+
 def report(session, now=None, window_days=7):
     """Did 'exposed' predict the next brand? For snapshots older than the window: of the brands the narrative reached
     for the first time within the window, how many had been named as exposed."""
     now = now or time.time()
     ticks = session.query(BeliefTick).filter(BeliefTick.ts <= now - window_days * 86400).all()
     named = hit = joined = joined_named = 0
+    chance_sum = 0.0
+    pool = {bkey(b) for (b,) in session.query(BeliefLink.brand).filter(BeliefLink.brand.isnot(None)).distinct().all() if b}
     for t in ticks:
         ids = _ids_into(session, t.belief_id)
         before = {b.lower() for b in json.loads(t.brands or "[]")}
@@ -1035,12 +1059,17 @@ def report(session, now=None, window_days=7):
             if br and t.ts < ts <= t.ts + window_days * 86400 and br.lower() not in before:
                 new.add(br.lower())
         ex = {b.lower() for b in json.loads(t.exposed or "[]")}
+        # chance: a brand picked at random among those not reached yet would have been reached this often
+        chance_sum += len(ex) * (len(new) / max(1, len(pool) - len(before)))
         named += len(ex)
         hit += len(ex & new)
         joined += len(new)
         joined_named += len(new & ex)
     return {"snapshots": len(ticks), "exposed_named": named, "exposed_hit": hit,
-            "hit_rate": round(hit / named, 3) if named else None, "brands_joined": joined,
+            "hit_rate": round(hit / named, 3) if named else None,
+            "chance_rate": round(chance_sum / named, 4) if named else None, "brands_joined": joined,
             "joined_that_we_named": round(joined_named / joined, 3) if joined else None,
+            "proven_rule": f"shown and bet on once {EXPOSED_MIN_NAMED}+ guesses are checked, {EXPOSED_MIN_HITS}+ came true and the hit "
+                           f"rate is {EXPOSED_MIN_LIFT}× the chance rate",
             "note": "Recorded only. 'hit_rate' = share of exposed brands the narrative reached within "
                     f"{window_days} days; 'joined_that_we_named' = share of new brands we had named. Read after a few weeks."}

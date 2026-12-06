@@ -1062,6 +1062,18 @@ function art(a) {
     <div class="m"><span>${esc(a.source || "")}</span>${a.region ? `<span class="tag">${esc(a.region)}</span>` : ""}<span>${when(a.ts)}</span></div></div>`;
 }
 
+function storyCard(c) {          // a story read for its narrative that never had a bet: what it was and where to read it
+  document.title = (c.title || "Story").slice(0, 40) + " — Quantara";
+  const read = c.url ? `<a href="${esc(c.url)}" target="_blank" rel="noopener">Read the article ›</a>`
+    : `<a href="https://www.google.com/search?q=${encodeURIComponent(c.title || "")}" target="_blank" rel="noopener">Find the article ›</a>`;
+  $("#main").innerHTML = `<section class="panel">
+      <div class="card-top">${c.brand ? `<span class="tag">${esc(c.brand)}</span>` : ""}<span class="tag">${esc(when(c.ts))}</span></div>
+      <h2 style="margin:6px 0">${esc(c.title || "")}</h2>
+      ${c.narrative ? `<div class="note">It carries the narrative <a href="/n/${c.narrative.id}"><b>“${esc(c.narrative.name)}”</b></a>.</div>` : ""}
+      <div class="note">This story was in the news but never had its own bet, so there is no chart or market for it.</div>
+      <div>${read}</div>
+    </section>`;
+}
 async function story(sid) {
   let d;
   try {
@@ -1069,6 +1081,7 @@ async function story(sid) {
     if (r.status === 404) { $("#main").innerHTML = `<div class="empty">This story is no longer tracked. Stories that were never listed drop out once they leave the news. <a href="/stories">See listed stories</a>.</div>`; return; }
     d = await r.json();
   } catch (e) { $("#main").innerHTML = `<div class="empty">Could not load the story.</div>`; return; }
+  if (d.card) { storyCard(d.card); return; }
   document.title = d.title.slice(0, 40) + " — Quantara";
   const isOpen = d.status === "LISTED", isClosed = d.status === "CLOSED";
   const v = isClosed ? d.final_score : d.score;

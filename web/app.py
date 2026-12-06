@@ -73,6 +73,7 @@ async def startup_event():
             "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS extract TEXT",
             "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS assigned INTEGER",
             "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS sim DOUBLE PRECISION",
+            "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS url VARCHAR(400)",
             "ALTER TABLE story_voices ADD COLUMN IF NOT EXISTS checked INTEGER",
             "ALTER TABLE story_bridges ADD COLUMN IF NOT EXISTS checked INTEGER",
             # 1 Dec 2026: results from the old keyword-only searches are retired; only AI-checked ones are read
@@ -2310,6 +2311,10 @@ def api_narrative_story(sid: str):
         idx_ts, idx = _latest_story_index(session)
         live = next((x for x in idx if x.get("sid") == sid), None)
         if not n and not live:
+            from engine.beliefs import story_card          # read for a narrative, never listed: a short card instead
+            card = story_card(session, sid)
+            if card:
+                return {"card": card}
             raise HTTPException(status_code=404, detail="Story not found")
         if n:
             d = _narr_row(n, with_snap=True)

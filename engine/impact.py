@@ -284,8 +284,8 @@ def damage(session, b, now=None):
     if b.centroid:
         c = _unpack(b.centroid)
         analog = [(BS.sim(v, c), r) for v, r in items if BS.sim(v, c) >= j]
-    live = [h for h in session.query(ImpactHit).filter(ImpactHit.belief_id.in_(_ids(session, b.id)), ImpactHit.done == 1,
-                                                       ImpactHit.ab20.isnot(None)).all()]
+    live = _first_per_brand(session.query(ImpactHit).filter(ImpactHit.belief_id.in_(_ids(session, b.id)), ImpactHit.done == 1,
+                                                           ImpactHit.ab20.isnot(None)).all())
     own = [r[2] for _, r in analog] + [h.ab20 for h in live]
     est = _shrink(own, f_est if f_est is not None else 0.0)
     m, sd = _mean_sd(own)
@@ -309,8 +309,17 @@ def damage(session, b, now=None):
             "past_examples": [{"brand": r[4], "day": r[3], "ab20": r[2], "belief": r[0][:140]}
                               for _, r in sorted(analog, key=lambda x: -x[0])[:5]],
             "live_hits": [{"brand": h.brand, "day": h.day0, "ab5": h.ab5, "ab20": h.ab20, "attention": h.attention}
-                          for h in session.query(ImpactHit).filter(ImpactHit.belief_id.in_(_ids(session, b.id)))
-                          .order_by(ImpactHit.day0.desc()).limit(12).all()]}
+                          for h in sorted(_first_per_brand(session.query(ImpactHit).filter(ImpactHit.belief_id.in_(_ids(session, b.id))).all()),
+                                          key=lambda h: h.day0, reverse=True)[:12]]}
+
+
+def _first_per_brand(hits):
+    """6 Dec 2026: two narratives that were later joined could each have recorded the same brand ("starbucks" twice):
+    a brand counts once per narrative — its first hit."""
+    first = {}
+    for h in sorted(hits, key=lambda h: (h.day0, h.id or 0)):
+        first.setdefault(h.brand, h)
+    return list(first.values())
 
 
 def _ids(session, bid):
@@ -329,12 +338,42 @@ compensation), bolster (reminds of its good record), attack (attacks the accuser
 Answer JSON only: {{"r": {{"1": {{"kind": "none"}}, "2": {{"kind": "company", "strategy": "rebuild"}}}}}}"""
 
 
+def _tkey(t):
+    return " ".join("".join(ch for ch in (t or "").lower() if ch.isalnum() or ch == " ").split())
+
+
+def _dedupe_responses(session):
+    """6 Dec 2026: one headline saved under several story ids was read as several responses ("Pizza restaurant ditches
+    tipping" seven times), which also counted seven times in the loss model. Same headline = one response: the first kept."""
+    first, gone = {}, 0
+    for e in session.query(ResponseEvent).order_by(ResponseEvent.ts, ResponseEvent.sid).all():
+        k = _tkey(e.title)
+        if not k:
+            continue
+        if k in first:
+            session.delete(e)
+            gone += 1
+        else:
+            first[k] = e.sid
+    if gone:
+        session.commit()
+    return gone
+
+
 def read_responses(session, now=None, ask=None):
     from engine import beliefs as B
     now = now or time.time()
+    _dedupe_responses(session)
     seen = {s for (s,) in session.query(ResponseEvent.sid).all()}
-    links = [l for l in session.query(B.BeliefLink).filter(B.BeliefLink.belief_id.isnot(None), B.BeliefLink.ts >= now - 30 * DAY)
-             .order_by(B.BeliefLink.ts.desc()).limit(400).all() if l.sid not in seen]
+    seen_t = {_tkey(t) for (t,) in session.query(ResponseEvent.title).all()}
+    links, batch_t = [], set()
+    for l in (session.query(B.BeliefLink).filter(B.BeliefLink.belief_id.isnot(None), B.BeliefLink.ts >= now - 30 * DAY)
+              .order_by(B.BeliefLink.ts.desc()).limit(400).all()):
+        k = _tkey(l.title)
+        if l.sid in seen or k in seen_t or k in batch_t:
+            continue                                    # the same headline under another id: read once
+        batch_t.add(k)
+        links.append(l)
     done = 0
     for k in range(RESP_CALLS_RUN):
         batch = links[k * RESP_BATCH:(k + 1) * RESP_BATCH]

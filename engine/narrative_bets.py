@@ -37,10 +37,22 @@ GRACE = 2 * 86400            # the second model down at the close: wait this lon
 DEFAULT_YES = {"next": 0.15, "newbrand": 0.35, "spread": 0.40, "cross": 0.25}
 CROSS_MIN_AUTHORS = 10        # mapped people carrying it in 14 days before a cross-over bet opens
 
-QUESTION = {"next": "Will “{name}” hit {brand} within 7 days?",
-            "newbrand": "Will the same complaint — “{name}” — hit another brand within 3 days?",
-            "spread": "Will “{name}” have more new stories in the next 7 days than in the last 7 ({base})?",
-            "cross": "Will “{name}” reach a new community within 7 days?"}
+QUESTION = {"next": "Will “{name}” hit {brand} within {days}?",
+            "newbrand": "Will the same complaint — “{name}” — hit another brand within {days}?",
+            "spread": "Will “{name}” have more than {base} new stories in the next {days}?",
+            "cross": "Will “{name}” reach a new community within {days}?"}
+
+
+def _days(n):
+    n = max(1, round(n))
+    return f"{n} day{'s' if n != 1 else ''}"
+
+
+def question(kind, name, brand=None, base=None, span_s=None):
+    """The question, worded from the narrative's CURRENT name and the bet's own length (a narrative renamed after the bet
+    opened, or a bet opened before the length changed, still reads right)."""
+    return QUESTION[kind].format(name=name, brand=brand or "", base=base if base is not None else 0,
+                                 days=_days((span_s or KIND_DAYS.get(kind, DAYS) * 86400) / 86400))
 
 
 class NarrativeBet(Base):
@@ -171,6 +183,13 @@ def reprice(session, now=None):
     now = now or time.time()
     n = 0
     for nb in session.query(NarrativeBet).filter(NarrativeBet.status == "OPEN").all():
+        from engine.beliefs import Belief as _B
+        own = session.get(_B, nb.belief_id)
+        if own is not None and own.merged_into:       # 6 Dec 2026: the narrative joined another one, which has its own bets
+            _settle(session, nb, None, {"why": "this narrative was joined with a closely matching one, which has its own bets "
+                                               "— stakes returned"}, now, refund=True)
+            done += 1
+            continue
         links, b = _links(session, nb.belief_id, nb.opened_at, min(now, nb.closes_at))
         if b is None or b.retired:
             continue
@@ -244,7 +263,7 @@ def open_bets(session, now=None):
             if (kind, _norm(brand)) in have or open_n + made >= MAX_OPEN:
                 continue
             ch, _early = model_chance(session, kind, x, n_exposed=len(exposed) or 1, share=shares.get(_norm(brand)) if brand else None)
-            q = QUESTION[kind].format(name=b.name, brand=brand or "", base=last7)
+            q = question(kind, b.name, brand, last7)
             session.add(NarrativeBet(id=_id(b.id, kind, brand, now), belief_id=b.id, kind=kind, brand=brand, question=q[:240],
                                      opened_at=now, closes_at=now + KIND_DAYS.get(kind, DAYS) * 86400, status="OPEN", chance=round(ch, 4),
                                      base=last7 if kind == "spread" else None,
@@ -295,6 +314,13 @@ def check(session, now=None, judge="default"):
         if nb.kind == "next" and not proven:          # "recorded before trusted": the brand guess has not proven itself
             _settle(session, nb, None, {"why": "bets on a named brand are paused until our guess of which brands come next has "
                                                "proven itself against what really happened — stakes returned"}, now, refund=True)
+            done += 1
+            continue
+        from engine.beliefs import Belief as _B
+        own = session.get(_B, nb.belief_id)
+        if own is not None and own.merged_into:       # 6 Dec 2026: the narrative joined another one, which has its own bets
+            _settle(session, nb, None, {"why": "this narrative was joined with a closely matching one, which has its own bets "
+                                               "— stakes returned"}, now, refund=True)
             done += 1
             continue
         links, b = _links(session, nb.belief_id, nb.opened_at, min(now, nb.closes_at))
@@ -488,11 +514,17 @@ def view(session, nb, user_id=None, now=None):
     now = now or time.time()
     m = market(session, nb.id)
     price = grow_price(100 * nb.chance, m.crowd_offset)
-    span = max(1, round((nb.closes_at - nb.opened_at) / 86400))     # the bet's own length: bets opened before a change keep theirs
-    days = f"{span} day{'s' if span != 1 else ''}"
+    span = nb.closes_at - nb.opened_at               # the bet's own length: bets opened before a change keep theirs
+    days = _days(span / 86400)
     short = {"next": f"Hits {nb.brand} next?", "newbrand": f"Another brand hit within {days}?",
              "spread": f"More than {nb.base} new stories in {days}?", "cross": "Reaches a new community?"}[nb.kind]
-    out = {"id": nb.id, "belief_id": nb.belief_id, "kind": nb.kind, "brand": nb.brand, "question": nb.question, "short": short,
+    try:
+        from engine.beliefs import _resolve
+        cur = _resolve(session, nb.belief_id)
+        q = question(nb.kind, cur.name, nb.brand, nb.base, span) if cur else nb.question
+    except Exception:
+        q = nb.question
+    out = {"id": nb.id, "belief_id": nb.belief_id, "kind": nb.kind, "brand": nb.brand, "question": q, "short": short,
            "opened_at": nb.opened_at, "closes_at": nb.closes_at, "status": nb.status, "outcome": nb.outcome,
            "price": round(price, 1), "model": round(100 * nb.chance, 1), "early_estimate": _history(session, nb.kind) is None,
            "trading_open": nb.status == "OPEN" and now < nb.closes_at - TRADING_STOP_H * 3600,
@@ -511,9 +543,20 @@ def for_belief(session, belief_id, user_id=None, days=21, now=None):
     if not b:
         return []
     rows = (session.query(NarrativeBet).filter(NarrativeBet.belief_id.in_(_ids_into(session, b.id)),
-                                               NarrativeBet.opened_at >= now - days * 86400)
+                                               NarrativeBet.opened_at >= now - days * 86400, NarrativeBet.status != "VOID")
             .order_by(NarrativeBet.status != "OPEN", NarrativeBet.closes_at).all())
     return [view(session, nb, user_id, now) for nb in rows]
+
+
+def cancelled(session, belief_id, days=21, now=None):
+    """How many bets on this narrative were cancelled with stakes returned (shown as one line, not listed)."""
+    from engine.beliefs import _resolve, _ids_into
+    now = now or time.time()
+    b = _resolve(session, belief_id)
+    if not b:
+        return 0
+    return (session.query(NarrativeBet).filter(NarrativeBet.belief_id.in_(_ids_into(session, b.id)),
+                                               NarrativeBet.opened_at >= now - days * 86400, NarrativeBet.status == "VOID").count())
 
 
 def open_for(session, belief_ids, now=None):

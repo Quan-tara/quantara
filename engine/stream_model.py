@@ -40,6 +40,7 @@ W_SOURCE = {"ai": 1.0, "seed": 0.5, "random": 0.33}
 
 _cache = {}                      # domain → {"model", "ts"}
 _calls = {}                      # domain → {"day", "n"}
+_last = {}                       # domain → what the last labelling / training attempt did (shown on /api/audit)
 
 # Two domains share this machinery (6 Dec 2026): "post" = Bluesky posts (engine/stream), "news" = news headlines
 # (engine/news_feed). Each has its own labels, model, threshold and recall check.
@@ -255,6 +256,14 @@ def _nums(res, key):
     return out
 
 
+def _note(domain, now, msg):
+    _last[domain] = {"ts": now, "what": msg}
+
+
+def last_attempt(domain):
+    return _last.get(domain)
+
+
 def label_posts(texts, ask, domain="post"):
     """→ list of (food, trouble) or None."""
     res = ask(_PROMPT[domain].format(items="\n".join(f"{i + 1}. {t.replace(chr(10), ' ')[:240]}" for i, t in enumerate(texts))),
@@ -275,6 +284,7 @@ def label_job(session, now=None, ask=None, domain="post"):
     last = (_dom(session.query(StreamLabel.ts), StreamLabel.domain, domain).filter(StreamLabel.source == "ai")
             .order_by(StreamLabel.ts.desc()).first())
     if c["n"] >= LABEL_CALLS_DAY or (last and now - last[0] < LABEL_EVERY_H * 3600):
+        _note(domain, now, "labels: waiting (once an hour, at most %d a day)" % LABEL_CALLS_DAY)
         return 0
     pool = [p for p in _pool(session, domain, now) if _half(p.uri) == 0]
     order = {"near": 0, "kept": 1, "low": 2, "none": 3, "far": 4}
@@ -285,13 +295,21 @@ def label_job(session, now=None, ask=None, domain="post"):
             pick.append(p)
             got[p.band] = got.get(p.band, 0) + 1
     if not pick:
+        _note(domain, now, "labels: nothing in the teaching half to label yet")
         return 0
     if ask is None:
         from engine.narratives import ask_json as ask
     c["n"] += 1
     labs = label_posts([p.text for p in pick], ask, domain)
     if labs is None:
+        try:
+            from engine.narratives import _ask_state
+            why = _ask_state.get("last_error") or "no usable answer"
+        except Exception:
+            why = "no usable answer"
+        _note(domain, now, f"labels: the AI gave no answer ({why})")
         return 0
+    _note(domain, now, f"labels: {len(pick)} labelled")
     for p, (f, t) in zip(pick, labs):
         p.used = "label"
         old = session.query(StreamLabel).filter(StreamLabel.key == p.uri).first()
@@ -351,6 +369,8 @@ def train(session, now=None, force=False, domain="post"):
     ai = [r for r in rows if r.source == "ai"]
     min_random = MIN_RANDOM if domain == "post" else MIN_RANDOM // 2
     if seeds_n + sum(1 for r in ai if r.food) < MIN_SEEDS or rand_n + n_ai_neg < min_random:
+        _note(domain, now, f"training: waiting for examples — food {seeds_n + sum(1 for r in ai if r.food)}/{MIN_SEEDS}, "
+                           f"not food {rand_n + n_ai_neg}/{min_random}")
         return None
     X = np.vstack([ST.unpack(r.vec) for r in rows]).astype(np.float32)
     y = np.asarray([r.food for r in rows], dtype=np.float32)
@@ -421,13 +441,19 @@ def run(session=None, now=None, ask=None):
     try:
         now = now or time.time()
         out = {}
-        for d in DOMAINS:
+        for d in DOMAINS:                          # each domain on its own: one failing never stops the other
             o = {}
-            if current(session, d) is None:
-                o["seeds"] = seeds(session, now, d)
-            else:
-                o["labelled"] = label_job(session, now, ask, d)
-            o["trained"] = bool(train(session, now, domain=d))
+            try:
+                if current(session, d) is None:
+                    o["seeds"] = seeds(session, now, d)
+                else:
+                    o["labelled"] = label_job(session, now, ask, d)
+                o["trained"] = bool(train(session, now, domain=d))
+            except Exception as e:
+                session.rollback()
+                o["error"] = str(e)[:160]
+                _note(d, now, f"error: {e}"[:200])
+                print(f"⚠️ classifier ({d}): {e}")
             out[d] = o
         from engine.stream import prune
         prune(session, now)

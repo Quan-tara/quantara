@@ -157,7 +157,14 @@ def read_history(session, now=None, ask=None):
             except Exception:
                 pass
         if not items:
+            try:
+                from engine.narratives import _ask_state
+                why = _ask_state.get("last_error") or "no usable answer"
+            except Exception:
+                why = "no usable answer"
+            _hist_calls["last"] = f"the AI gave no answer ({why}) — tried again next run"
             break
+        _hist_calls["last"] = None
         for i, e in enumerate(batch):
             x = items.get(i + 1)
             if not isinstance(x, dict):
@@ -652,6 +659,7 @@ def status(session):
     t = session.query(NarrativeIndexTick).order_by(NarrativeIndexTick.ts.desc()).first()
     sw = session.get(IndexSwitch, 1)
     return {"history_read": session.query(HistBelief).count(), "history_total": total,
+            "history_last_problem": _hist_calls.get("last"),
             "history_with_belief": session.query(HistBelief).filter(HistBelief.carries == 1).count(),
             "live_hits": session.query(ImpactHit).count(), "live_hits_done": session.query(ImpactHit).filter(ImpactHit.done == 1).count(),
             "responses": responses_report(session), "loops": loops(session),

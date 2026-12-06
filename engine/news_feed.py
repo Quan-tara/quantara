@@ -428,5 +428,6 @@ def status(session, now=None):
     return {"last_read": _st["last"], "read_24h": day.count(), "kept_24h": day.filter(NewsItem.band == "kept").count(),
             "mediacloud_error": _st["mc_error"], "feeds_not_ok": bad,
             "classifier": m.info() if m else "not trained yet — the old word rules still decide which news counts",
+            "classifier_last": SM.last_attempt("news"),
             "same_story_line": line, "same_story_line_from": how,
             "same_pairs_judged": session.query(NewsPair).count()}

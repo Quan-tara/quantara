@@ -79,27 +79,67 @@ def configured():
     return bool(os.getenv("GROQ_API_KEY", "").strip())
 
 
+GROQ = "https://api.groq.com/openai/v1"
+# preferred second models, best first (any that Groq offers today); else the largest general chat model it lists
+_PREFER = ("llama-3.3-70b", "gpt-oss-120b", "llama-4-maverick", "kimi-k2", "qwen3-32b", "llama-4-scout", "gpt-oss-20b")
+_SKIP = ("whisper", "guard", "tts", "playai", "prompt-guard", "distil", "compound", "orpheus", "safeguard")
+_model = {"name": None, "ts": 0.0, "listed": []}
+
+
+def _pick_model(key, force=False):
+    """The second model: AUDIT_MODEL if Groq offers it, else the best one Groq lists now (models get retired —
+    6 Dec 2026: llama-3.3-70b-versatile answered 404). Looked up once an hour or after a 404."""
+    if _model["name"] and not force and time.time() - _model["ts"] < 3600:
+        return _model["name"]
+    try:
+        r = requests.get(f"{GROQ}/models", headers={"Authorization": f"Bearer {key}"}, timeout=20)
+        ids = [m.get("id") for m in (r.json().get("data") or []) if m.get("active", True)] if r.status_code == 200 else []
+    except Exception as e:
+        _state["last_error"] = f"groq models: {e}"[:160]
+        ids = []
+    if not ids:
+        return _model["name"] or os.getenv("AUDIT_MODEL", "llama-3.3-70b-versatile")
+    chat = [i for i in ids if i and not any(x in i.lower() for x in _SKIP)]
+    want = os.getenv("AUDIT_MODEL", "").strip()
+    name = want if want in ids else None
+    for p in _PREFER:
+        if name:
+            break
+        name = next((i for i in chat if p in i.lower()), None)
+    name = name or (sorted(chat)[0] if chat else ids[0])
+    _model.update(name=name, ts=time.time(), listed=ids)
+    return name
+
+
+def model_name():
+    return _model["name"] or os.getenv("AUDIT_MODEL", "llama-3.3-70b-versatile")
+
+
 def judge(prompt, max_tokens=400):
     """The second model → parsed JSON dict, or None."""
     key = os.getenv("GROQ_API_KEY", "").strip()
     if not key:
         return None
-    try:
-        r = requests.post("https://api.groq.com/openai/v1/chat/completions", timeout=40,
-                          headers={"Authorization": f"Bearer {key}"},
-                          json={"model": os.getenv("AUDIT_MODEL", "llama-3.3-70b-versatile"), "temperature": 0,
-                                "max_tokens": max_tokens, "response_format": {"type": "json_object"},
-                                "messages": [{"role": "user", "content": prompt}]})
-    except Exception as e:
-        _state["last_error"] = str(e)[:120]
-        return None
-    if r.status_code != 200:
-        _state["last_error"] = f"groq HTTP {r.status_code}"
-        return None
+    for attempt in (0, 1):
+        m = _pick_model(key, force=attempt == 1)
+        try:
+            r = requests.post(f"{GROQ}/chat/completions", timeout=40, headers={"Authorization": f"Bearer {key}"},
+                              json={"model": m, "temperature": 0, "max_tokens": max_tokens,
+                                    "response_format": {"type": "json_object"},
+                                    "messages": [{"role": "user", "content": prompt}]})
+        except Exception as e:
+            _state["last_error"] = str(e)[:120]
+            return None
+        if r.status_code in (400, 404) and attempt == 0 and "model" in r.text.lower():
+            continue                                     # the model was retired or renamed: look it up again, once
+        if r.status_code != 200:
+            _state["last_error"] = f"groq HTTP {r.status_code} ({m}): {r.text[:120]}"
+            return None
+        break
     try:
         txt = r.json()["choices"][0]["message"]["content"]
-        m = re.search(r"\{.*\}", txt, re.S)
-        return json.loads(m.group(0)) if m else None
+        mm = re.search(r"\{.*\}", txt, re.S)
+        return json.loads(mm.group(0)) if mm else None
     except Exception:
         return None
 
@@ -336,7 +376,7 @@ def report(session, now=None, days=30):
             "threshold_source": "calibrated from the second model" if calibrated_join(session, now) else
                                 f"just above every known-different pair until {MIN_PAIRS} pairs are judged ({n_pairs} so far)",
             "narratives": _space(session, now),
-            "second_model": os.getenv("AUDIT_MODEL", "llama-3.3-70b-versatile") if configured() else "not configured (GROQ_API_KEY)",
+            "second_model": model_name() if configured() else "not configured (GROQ_API_KEY)",
             "embeddings": es(), "last_error": _state["last_error"],
             "note": "A second, independent AI model re-judges a daily sample of what the site decided. A falling rate says "
                     "which step to fix first. Known pairs have fixed answers and must always pass."}

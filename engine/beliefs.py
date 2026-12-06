@@ -43,7 +43,7 @@ DAILY_CALLS = 40
 MAX_CALLS_PER_RUN = 3
 LIVE_DAYS = 30
 PROMPT_V = 4          # 3 = extracted + assigned by meaning (6 Dec 2026); 4 = + stance: spreads or corrects the belief
-REREAD_DAYS = 45      # stories read with prompt 3 in this window are read once more for their stance (corrections leave the narrative)
+REREAD_DAYS = 45      # stories read with an older prompt in this window are read once more with the current one
 REREAD_KEEP = 10      # …only while at least this many of the day's AI calls are left for new stories
 RESET_BELOW = 2       # links read with a prompt older than this are read again (once); v2 AI-matched links are kept
 JOIN = 0.80           # default similarity to join a narrative, until engine/audit has calibrated one
@@ -263,13 +263,17 @@ def _corrects(link):
 
 
 def reread(session, now=None, ask=None):
-    """Stories read before the stance question (prompt 3) are read once more, newest first, one batch per run while the
-    day's budget allows: a story that CORRECTS a belief leaves the narrative and is recorded as a correction against it
-    (engine/impact, Shiller #5). Others keep their reading. → how many were read again."""
+    """Stories read with an older prompt (REREAD_DAYS, newest first, one batch per run while the day's budget allows) are
+    read once more with the current one:
+      prompt 2 (narratives matched by the AI, no belief sentence kept): their belief sentence is read, so they can be
+        grouped by MEANING like every new story — until then they sat in their narrative without one, outside the space;
+      prompt 3: their stance — a story that CORRECTS a belief leaves the narrative and is recorded as a correction
+        against it (engine/impact, Shiller #5).
+    After a batch the narratives are grouped again by meaning (same ids where most stories stay). → how many were read."""
     now = now or time.time()
     if _budget(now) < REREAD_KEEP:
         return 0
-    batch = (session.query(BeliefLink).filter(BeliefLink.v == 3, BeliefLink.extract.isnot(None),
+    batch = (session.query(BeliefLink).filter((BeliefLink.v.is_(None)) | (BeliefLink.v < PROMPT_V),
                                               BeliefLink.ts >= now - REREAD_DAYS * 86400)
              .order_by(BeliefLink.ts.desc()).limit(BATCH).all())
     if not batch:
@@ -291,23 +295,37 @@ def reread(session, now=None, ask=None):
             continue
     if not items:
         return 0
-    moved = 0
+    moved = changed = 0
     for i, l in enumerate(batch):
         x = items.get(i + 1)
         if not isinstance(x, dict):
             continue
-        l.v = PROMPT_V
+        old_v, l.v = l.v, PROMPT_V
         ext = _extract_of(x, FAMILIES)
         if ext and json.loads(ext)["stance"] == "corrects":
             l.extract, l.belief_id, l.assigned, l.sim = ext, None, None, None    # placed again by assign(), as a correction
             moved += 1
+        elif (old_v or 0) < 3:                          # no belief sentence before: take the one just read
+            if ext:
+                l.extract = ext
+                l.variant = l.variant or (str(x.get("variant") or "").strip()[:140] or None)
+                if l.belief_id is None:
+                    l.assigned = None                      # read as carrying none before: placed by meaning now
+            else:
+                l.extract, l.belief_id, l.assigned = None, None, 1      # carries no belief after all
+            changed += 1
     session.commit()
     if moved:
         print(f"💭 narratives: {moved} stor{'y' if moved == 1 else 'ies'} turned out to correct a belief, not spread it")
+    if changed:
+        print(f"💭 narratives: {changed} older stor{'y' if changed == 1 else 'ies'} read for their belief sentence")
+    if moved or changed:
         try:
-            from engine.belief_space import regroup
+            from engine.belief_space import regroup, measure_mu
             assign(session, now)
-            regroup(session, now, force=True)            # narratives left empty retire (their bets are refunded)
+            measure_mu(session)
+            session.flush()
+            regroup(session, now, force=True)            # by meaning, same ids where most stories stay; empty ones retire
         except Exception as e:
             session.rollback()
             print(f"⚠️ narratives regroup after re-read: {e}")
@@ -815,7 +833,8 @@ def epidemic(per_day, age_days=None):
     peak_i = max(range(len(per_day)), key=lambda i: per_day[i]) if any(per_day) else None
     out = {"peak_days_ago": (len(per_day) - 1 - peak_i) if peak_i is not None else None}
     if (age_days is not None and age_days < EPI_MIN_AGE_D) or d3 + p3 < EPI_MIN_STORIES:
-        return out | {"reliable": False, "growth_per_day": 0.0, "r": None, "phase": "new" if d3 else "dormant"}
+        young = age_days is not None and age_days < EPI_MIN_AGE_D
+        return out | {"reliable": False, "growth_per_day": 0.0, "r": None, "phase": "new" if young else "dormant"}
     xs, ys = list(range(len(last7))), [math.log(v + 0.5) for v in last7]
     n = len(xs)
     mx, my = sum(xs) / n, sum(ys) / n

@@ -42,11 +42,13 @@ def ask_json(prompt, max_tokens=80):
         models = list(_model.get("list") or [])
     for m in models:
         try:
-            r = requests.post(f"{GEMINI}/models/{m}:generateContent", params={"key": key}, timeout=8,
+            r = requests.post(f"{GEMINI}/models/{m}:generateContent", params={"key": key},
+                              timeout=8 + max_tokens / 100,          # long answers (20 headlines) need longer than 8 s
                               json={"contents": [{"parts": [{"text": prompt}]}],
                                     "generationConfig": {"temperature": 0, "maxOutputTokens": max_tokens,
                                                          "responseMimeType": "application/json"}})
-        except Exception:
+        except Exception as e:
+            _ask_state["last_error"] = f"{m}: {type(e).__name__}"
             return None
         if r.status_code != 200:
             _ask_state["last_error"] = f"{m}: HTTP {r.status_code}"
@@ -54,12 +56,18 @@ def ask_json(prompt, max_tokens=80):
         if not _model.get("name"):
             print(f"🤖 AI helper working (model {m}): tone, narrative tags, brand learning")
         _model["name"] = _model.get("name") or m
+        cand = {}
         try:
-            parts = ((r.json().get("candidates") or [{}])[0].get("content") or {}).get("parts") or [{}]
+            cand = (r.json().get("candidates") or [{}])[0]
+            parts = (cand.get("content") or {}).get("parts") or [{}]
             txt = "".join(p.get("text", "") for p in parts)
             mm = re.search(r"\{.*\}", txt, re.S)
-            _ask_state["ok"] += 1
-            return json.loads(mm.group(0)) if mm else None
+            out = json.loads(mm.group(0)) if mm else None
         except Exception:
+            out = None
+        if out is None:
+            _ask_state["last_error"] = f"{m}: answer not JSON (finish: {cand.get('finishReason') or '?'})"
             return None
+        _ask_state["ok"] += 1
+        return out
     return None

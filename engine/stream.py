@@ -404,4 +404,5 @@ def status(session, now=None):
             "model": MODEL, "model_error": _ENC["error"],
             "never_matched_2d": session.query(StreamPost).filter(StreamPost.matched.is_(None),
                                                                   StreamPost.ts < now - 2 * 86400).count(),
-            "classifier": m.info() if m else "not trained yet — keeping a random sample until the AI has labelled enough posts"}
+            "classifier": m.info() if m else "not trained yet — keeping a random sample until the AI has labelled enough posts",
+            "classifier_last": SM.last_attempt("post")}

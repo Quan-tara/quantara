@@ -1793,6 +1793,12 @@ def api_audit():
         except Exception as e:
             session.rollback()
             out["sales"] = {"error": str(e)[:120]}
+        try:
+            from engine.crowd_heat import status as crowd_status
+            out["players_lean"] = crowd_status(session)
+        except Exception as e:
+            session.rollback()
+            out["players_lean"] = {"error": str(e)[:120]}
         return out
     finally:
         session.close()

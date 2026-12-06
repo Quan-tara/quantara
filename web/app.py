@@ -1599,6 +1599,35 @@ def api_reality_misses(days: int = 60):
         session.close()
 
 
+@app.get("/api/board/narratives")
+def api_board_narratives():
+    """The narratives on the board (framework step 2), each with the sids of its stories listed now."""
+    from engine.beliefs import board_live
+    session = SessionLocal()
+    try:
+        return board_live(session)
+    finally:
+        session.close()
+
+
+@app.get("/api/beliefs/{bid:int}")
+def api_belief(bid: int):
+    """One narrative: claim, epidemic, brands, exposed brands, emotion, its stories, linked narratives."""
+    from engine.beliefs import detail
+    session = SessionLocal()
+    try:
+        return detail(session, bid)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    finally:
+        session.close()
+
+
+@app.get("/n/{bid:int}")
+def page_belief(bid: int):
+    return FileResponse(os.path.join(os.path.dirname(__file__), "belief.html"))
+
+
 @app.get("/api/beliefs/constellation")
 def api_beliefs_constellation(days: int = 14):
     """Shiller's constellations: live narratives linked by meaning or by hitting the same brands. Recorded only."""

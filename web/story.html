@@ -70,6 +70,16 @@ main { max-width: 1240px; margin: 0 auto; padding-top: 18px; display: grid; gap:
 .kind-h b { font-size: 16px; color: var(--text) }
 .kind-h span { font-size: 12px; color: var(--muted) }
 .card.viral { border-left: 4px solid #a78bfa }
+.card.narr { border-left: 4px solid #c4b5fd }
+.narr-name { font-size: 17px; font-weight: 700; color: var(--text); text-decoration: none }
+.narr-name:hover { color: var(--accent) }
+.narr-claim { font-size: 12.5px; color: var(--muted); line-height: 1.45 }
+.phase { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 3px; background: var(--s3); color: var(--muted) }
+.phase.spreading { background: var(--red); color: var(--bg) } .phase.steady { background: var(--amber); color: var(--bg) }
+.nbet { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: baseline; padding: 7px 9px; border: 1px solid var(--border);
+        border-radius: 5px; text-decoration: none; color: inherit; font-size: 12.5px; min-width: 0 }
+.nbet:hover { border-color: var(--accent) }
+.nbet .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0 }
 .card.trouble { border-left: 4px solid var(--red) }
 .pill.vir { background: rgba(167, 139, 250, .16); color: #a78bfa; border: 1px solid #a78bfa }
 /* "How it spread" network (29 Nov 2026) */
@@ -677,6 +687,36 @@ async function mePage() {
 
 }
 
+function bars14(v, w = 112, h = 26) {
+  const m = Math.max(1, ...v), bw = w / v.length;
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-label="stories per day, last 14 days">${v.map((x, i) =>
+    `<rect x="${(i * bw + 1).toFixed(1)}" y="${(h - (x / m) * (h - 2)).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${((x / m) * (h - 2)).toFixed(1)}" rx="1" fill="${i >= v.length - 3 ? "#c4b5fd" : "var(--dim)"}"/>`).join("")}</svg>`;
+}
+function phaseLine(n) {
+  const lbl = { spreading: "spreading", steady: "steady", fading: "fading", dormant: "quiet" }[n.phase] || n.phase || "new";
+  if ((n.last_3d || 0) + (n.prev_3d || 0) < 4)            // R and doubling times from 1–3 stories are noise
+    return `<span class="phase">new</span><span style="font-size:11px;color:var(--muted)">too few stories for a trend yet</span>`;
+  const pace = n.doubling_days ? ` · doubles every ${n.doubling_days} d` : n.half_life_days ? ` · halves every ${n.half_life_days} d` : "";
+  return `<span class="phase ${n.phase || ""}">${lbl}</span><span class="mono" style="font-size:11px;color:var(--muted)">R ${n.r ?? "–"}${pace}</span>`;
+}
+function narrCard(n, bySid, now) {
+  const bets = (n.listed_sids || []).map(sid => bySid[sid]).filter(Boolean);
+  return `<div class="card narr">
+    <div class="card-top"><span class="pill" style="background:#c4b5fd;color:var(--bg)">NARRATIVE</span><span class="tag">${esc(n.family_label || "")}</span></div>
+    <a class="narr-name" href="/n/${n.id}">“${esc(n.name)}”</a>
+    <div class="narr-claim">${esc(n.claim)}${n.action ? ` <span style="color:var(--dim)">→ ${esc(n.action)}</span>` : ""}</div>
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${phaseLine(n)}</div>${bars14(n.per_day_14d || [])}</div>
+    <div class="card-meta"><span><b>${n.stories}</b> stor${n.stories === 1 ? "y" : "ies"} in 14 days (${n.last_3d} in the last 3)</span>
+      ${n.brand_count ? `<span>${n.brand_count} brand${n.brand_count === 1 ? "" : "s"}: ${n.brands.slice(0, 4).map(esc).join(", ")}${n.brand_count > 4 ? "…" : ""}</span>` : ""}</div>
+    ${n.exposed && n.exposed.length ? `<div class="card-meta"><span style="color:var(--amber)">Exposed next: ${n.exposed.slice(0, 4).map(esc).join(", ")}</span></div>` : ""}
+    ${bets.length ? `<div style="display:grid;gap:6px">${bets.map(s => `<a class="nbet" href="/story/${encodeURIComponent(s.sid)}">
+        <span>${s.bet && s.bet.viral ? "📣" : "🔥"}</span><span class="t">${esc(s.short_title || s.title)}</span>
+        <span class="mono">YES <b style="color:var(--red)">${Math.round(s.price)}%</b> · ${dur(s.closes_at - now)}</span></a>`).join("")}</div>`
+      : `<div class="card-meta"><span>No open bet on its stories right now</span></div>`}
+    <a href="/n/${n.id}" style="font-size:12px">Open the narrative ›</a>
+  </div>`;
+}
 async function board() {
   document.title = "Listed Stories — Quantara";
   $("#nav-board").classList.add("on");
@@ -684,6 +724,8 @@ async function board() {
   try { d = await (await fetch("/api/narrative/listed")).json(); }
   catch (e) { $("#main").innerHTML = `<div class="empty">Could not load stories.</div>`; return; }
   try { SPOTS = await (await fetch("/api/spots" + (ME ? "?user_id=" + encodeURIComponent(ME.id) : ""))).json(); } catch (e) { SPOTS = null; }
+  let NB = { narratives: [] };
+  try { NB = await (await fetch("/api/board/narratives")).json(); } catch (e) { }
   const keyOf = s => s.sector || ARENA_NAME[s.arena || "food"] || "other";
   const inArena = s => BOARD_ARENA === "all" || keyOf(s) === BOARD_ARENA;
   const open = d.stories.filter(s => s.status === "LISTED" && inArena(s));
@@ -692,6 +734,9 @@ async function board() {
   const cnt = a => d.stories.filter(s => s.status === "LISTED" && (a === "all" || keyOf(s) === a)).length;
   const groups = [...new Set(d.stories.filter(s => s.status === "LISTED").map(keyOf))];
   if (BOARD_ARENA !== "all" && !groups.includes(BOARD_ARENA)) BOARD_ARENA = "all";
+  const bySid = Object.fromEntries(d.stories.filter(s => s.status === "LISTED").map(s => [s.sid, s]));
+  const shownNarr = NB.narratives.filter(n => (n.listed_sids || []).some(sid => bySid[sid]));
+  const inNarr = new Set(shownNarr.flatMap(n => n.listed_sids));
   const card = s => {
     const isOpen = s.status === "LISTED";
     const left = s.closes_at - d.now, full = (s.listed_at ? s.closes_at - s.listed_at : r.window_h * 3600);
@@ -755,17 +800,24 @@ async function board() {
     <section class="panel reported" id="reported" hidden></section>
     <section class="panel" id="cands" hidden></section>
     <section class="panel">
+      <div class="ph"><span class="lbl">Narratives now</span><span class="tag">${NB.narratives.length}</span></div>
+      <div class="kind-h"><span>The beliefs people retell about food brands right now. One narrative, many stories and brands; the bets on its stories sit under it.</span></div>
+      ${NB.narratives.length ? `<div class="cards">${NB.narratives.map(n => narrCard(n, bySid, d.now)).join("")}</div>`
+        : `<div class="empty">No narrative is active right now.</div>`}
+    </section>
+    <section class="panel">
       <div class="ph"><span class="lbl">Listed now</span>
         <div class="tabs" style="flex-wrap:wrap">${[["all", "ALL"], ...groups.map(g => [g, g.toUpperCase()])].map(([k, l]) =>
           `<button class="${BOARD_ARENA === k ? "on" : ""}" onclick="setArena('${esc(k)}')">${esc(l)} · ${cnt(k)}</button>`).join("")}</div></div>
       ${(() => {
-        const vir = open.filter(s => s.bet && s.bet.viral), trb = open.filter(s => !(s.bet && s.bet.viral));
+        const vir = open.filter(s => s.bet && s.bet.viral && !inNarr.has(s.sid)), trb = open.filter(s => !(s.bet && s.bet.viral) && !inNarr.has(s.sid));
+        const nested = open.filter(s => inNarr.has(s.sid)).length;
         return `<div class="kind-h"><b>🔥 Will it tip?</b><span>Trouble for a brand — lawsuits, boycotts, prices, safety. These count in the Food Reputation Index.</span></div>
           ${trb.length ? `<div class="cards">${trb.map(card).join("")}</div>`
-            : `<div class="empty">No brand in trouble is spreading right now. New ones appear as soon as one starts to spread.</div>`}
+            : `<div class="empty">${nested ? "Open trouble stories are shown under their narrative above." : "No brand in trouble is spreading right now. New ones appear as soon as one starts to spread."}</div>`}
           <div class="kind-h"><b>📣 Will it go viral?</b><span>Everyday stories people talk about — drive-thru videos, reviews, workers' reveals. Just for fun; not in the index.</span></div>
           ${vir.length ? `<div class="cards">${vir.map(card).join("")}</div>`
-            : `<div class="empty">No everyday story is spreading right now.</div>`}`;
+            : `<div class="empty">${nested ? "Open everyday stories are shown under their narrative above." : "No everyday story is spreading right now."}</div>`}`;
       })()}
     </section>
     <section class="panel">

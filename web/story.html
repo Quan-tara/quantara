@@ -71,9 +71,12 @@ main { max-width: 1240px; margin: 0 auto; padding-top: 18px; display: grid; gap:
 .kind-h span { font-size: 12px; color: var(--muted) }
 .card.viral { border-left: 4px solid #a78bfa }
 .card.narr { border-left: 4px solid #c4b5fd }
-.narr-name { font-size: 17px; font-weight: 700; color: var(--text); text-decoration: none }
+.narr-name { font-size: 18px; font-weight: 700; line-height: 1.3; color: var(--text); text-decoration: none }
 .narr-name:hover { color: var(--accent) }
 .narr-claim { font-size: 12.5px; color: var(--muted); line-height: 1.45 }
+.narr-new { font-size: 13px; color: var(--text); line-height: 1.45 }
+.narr-quote { font-size: 13px; font-style: italic; color: var(--text); border-left: 3px solid #c4b5fd; padding: 2px 0 2px 10px; line-height: 1.45 }
+.narr-quote span { display: block; font-style: normal; font-size: 11px; color: var(--muted); margin-top: 3px }
 .phase { font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 3px; background: var(--s3); color: var(--muted) }
 .phase.spreading { background: var(--red); color: var(--bg) } .phase.steady { background: var(--amber); color: var(--bg) }
 .nbet { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: baseline; padding: 7px 9px; border: 1px solid var(--border);
@@ -692,24 +695,24 @@ function bars14(v, w = 112, h = 26) {
   return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" aria-label="stories per day, last 14 days">${v.map((x, i) =>
     `<rect x="${(i * bw + 1).toFixed(1)}" y="${(h - (x / m) * (h - 2)).toFixed(1)}" width="${(bw - 2).toFixed(1)}" height="${((x / m) * (h - 2)).toFixed(1)}" rx="1" fill="${i >= v.length - 3 ? "#c4b5fd" : "var(--dim)"}"/>`).join("")}</svg>`;
 }
-function phaseLine(n) {
-  const lbl = { spreading: "spreading", steady: "steady", fading: "fading", dormant: "quiet" }[n.phase] || n.phase || "new";
-  if (n.reliable === false || (n.last_3d || 0) + (n.prev_3d || 0) < 4)   // too young or too few stories: no trend (engine/beliefs.epidemic)
-    return `<span class="phase">${n.phase === "dormant" ? "quiet" : "new"}</span><span style="font-size:11px;color:var(--muted)">too few stories for a trend yet</span>`;
-  const pace = n.doubling_days ? ` · doubles every ${n.doubling_days} d` : n.half_life_days ? ` · halves every ${n.half_life_days} d` : "";
-  return `<span class="phase ${n.phase || ""}">${lbl}</span><span class="mono" style="font-size:11px;color:var(--muted)">R ${n.r ?? "–"}${pace}</span>`;
+function plainPhase(n) {        // 6 Dec 2026: words, not R numbers
+  if (n.reliable === false || (n.last_3d || 0) + (n.prev_3d || 0) < 4) return n.phase === "dormant" ? "quiet lately" : "just starting";
+  return n.phase === "spreading" ? (n.doubling_days ? `spreading fast — twice as many stories every ${n.doubling_days} days` : "spreading")
+    : n.phase === "fading" ? "calming down" : n.phase === "dormant" ? "quiet lately" : "holding steady";
+}
+function quoteHtml(q) {
+  if (!q || !q.text) return "";
+  return `<div class="narr-quote">“${esc(q.text)}”<span>— ${q.url ? `<a href="${esc(q.url)}" target="_blank" rel="noopener">@${esc(q.handle || "someone on Bluesky")}</a>` : "@" + esc(q.handle || "someone on Bluesky")} on Bluesky</span></div>`;
 }
 function narrCard(n, bySid, now) {
+  // 6 Dec 2026: people see the narrative the way they would say it (engine/narrative_voice); the neutral
+  // sentence that groups the stories stays behind it (shown small on the narrative's page)
   const bets = (n.listed_sids || []).map(sid => bySid[sid]).filter(Boolean);
   return `<div class="card narr">
-    <div class="card-top"><span class="pill" style="background:#c4b5fd;color:var(--bg)">NARRATIVE</span><span class="tag">${esc(n.family_label || "")}</span></div>
-    <a class="narr-name" href="/n/${n.id}">“${esc(n.name)}”</a>
-    <div class="narr-claim">${esc(n.claim)}${n.action ? ` <span style="color:var(--dim)">→ ${esc(n.action)}</span>` : ""}</div>
-    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap">
-      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${phaseLine(n)}</div>${bars14(n.per_day_14d || [])}</div>
-    <div class="card-meta"><span><b>${n.stories}</b> stor${n.stories === 1 ? "y" : "ies"} in 14 days (${n.last_3d} in the last 3)</span>
-      ${n.brand_count ? `<span>${n.brand_count} brand${n.brand_count === 1 ? "" : "s"}: ${n.brands.slice(0, 4).map(esc).join(", ")}${n.brand_count > 4 ? "…" : ""}</span>` : ""}</div>
-    ${n.exposed && n.exposed.length ? `<div class="card-meta"><span style="color:var(--amber)">Likely next (our tested guess): ${n.exposed.slice(0, 4).map(esc).join(", ")}</span></div>` : ""}
+    <div class="card-top"><span class="pill" style="background:#c4b5fd;color:var(--bg)">${esc((n.family_label || "narrative").toUpperCase())}</span><span class="tag">${esc(plainPhase(n))}</span></div>
+    <a class="narr-name" href="/n/${n.id}">${esc(n.headline || n.name)}</a>
+    ${n.new ? `<div class="narr-new"><b>What's new:</b> ${esc(n.new)}</div>` : `<div class="narr-claim">${esc(n.claim)}</div>`}
+    ${quoteHtml(n.quote)}
     ${(n.bets || []).length ? `<div style="display:grid;gap:6px">${n.bets.map(b => `<a class="nbet" href="/n/${n.id}">
         <span>🎯</span><span class="t" title="${esc(b.question)}">${esc(b.short || b.question)}</span>
         <span class="mono">YES <b style="color:var(--green)">${Math.round(b.price)}</b> · ${dur(b.closes_at - now)}</span></a>`).join("")}</div>` : ""}
@@ -717,7 +720,8 @@ function narrCard(n, bySid, now) {
         <span>${s.bet && s.bet.kind === "cave" ? "🏳️" : "🔥"}</span><span class="t"><b>${s.bet && s.bet.kind === "cave" ? `Will ${esc(s.bet.company || s.company || "they")} back down?` : "Will it tip?"}</b> ${esc(s.short_title || s.title)}</span>
         <span class="mono">YES <b style="color:var(--red)">${Math.round(s.price)}%</b> · ${dur(s.closes_at - now)}</span></a>`).join("")}</div>`
       : (n.bets || []).length ? "" : `<div class="card-meta"><span>${esc(n.no_bets || "No open bet right now")}</span></div>`}
-    <a href="/n/${n.id}" style="font-size:12px">Open the narrative ›</a>
+    <div class="card-meta"><span>${n.stories} stor${n.stories === 1 ? "y" : "ies"} in 14 days${n.brand_count ? ` · ${n.brands.slice(0, 4).map(esc).join(", ")}${n.brand_count > 4 ? ` +${n.brand_count - 4} more` : ""}` : ""}</span>
+      <a href="/n/${n.id}">See the whole story ›</a></div>
   </div>`;
 }
 async function board() {

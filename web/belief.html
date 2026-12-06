@@ -57,6 +57,8 @@ input.u { width: 64px; font: 13px var(--mono); padding: 6px; border-radius: 4px;
 .out { font-family: var(--mono); font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 3px }
 .out.YES { background: var(--green); color: var(--bg) } .out.NO { background: var(--red); color: var(--bg) } .out.VOID { background: var(--s3); color: var(--muted) }
 .msg { font-size: 12px } .msg.err { color: var(--red) } .msg.ok { color: var(--green) }
+.quote { font-size: 14px; font-style: italic; border-left: 3px solid #c4b5fd; padding: 2px 0 2px 12px; line-height: 1.5 }
+.quote span { display: block; font-style: normal; font-size: 12px; color: var(--muted); margin-top: 4px }
 </style>
 
 <header>
@@ -230,7 +232,7 @@ async function load() {
   let n;
   try { const r = await fetch("/api/beliefs/" + encodeURIComponent(id)); if (!r.ok) throw 0; n = await r.json(); }
   catch (e) { $("#main").innerHTML = `<div class="panel"><div class="empty">Narrative not found.</div></div>`; return; }
-  document.title = `“${n.name}” — Quantara`;
+  document.title = `${n.headline || n.name} — Quantara`;
   const ep = n.epidemic || {}, em = n.emotion && n.emotion.now, life = n.life || {}, cel = n.celebrity || {};
   const few = ep.reliable === false || (n.last_3d || 0) + (n.prev_3d || 0) < 4;   // too young or too few stories: no trend
   const phase = few ? (ep.phase === "dormant" ? "quiet" : "new") : { spreading: "spreading", steady: "steady", fading: "fading", dormant: "quiet" }[ep.phase] || "new";
@@ -238,9 +240,10 @@ async function load() {
   $("#main").innerHTML = `
     <section class="panel">
       <div class="row"><span class="lbl">Narrative · ${esc(n.family_label || "")}</span><span class="phase ${few ? "" : ep.phase || ""}">${phase}</span></div>
-      <h1>“${esc(n.name)}”</h1>
-      <div class="claim">${esc(n.claim)}</div>
-      ${n.action ? `<div class="muted">What it tells people to do: <b style="color:var(--text)">${esc(n.action)}</b></div>` : ""}
+      <h1>${esc(n.headline || n.name)}</h1>
+      ${n.new ? `<div class="claim"><b>What's new:</b> ${esc(n.new)}</div>` : ""}
+      ${n.quote && n.quote.text ? `<div class="quote">“${esc(n.quote.text)}”<span>— ${n.quote.url ? `<a href="${esc(n.quote.url)}" target="_blank" rel="noopener">@${esc(n.quote.handle || "someone")}</a>` : "@" + esc(n.quote.handle || "someone")} on Bluesky</span></div>` : ""}
+      <div class="muted" style="font-size:12px">The belief behind it: ${esc(n.claim)}${n.action ? ` · what it tells people to do: ${esc(n.action)}` : ""}</div>
       <div class="muted" style="font-size:12px">First seen ${day(n.first_ts)} · last story ${day(n.last_ts)}</div>
     </section>
 
@@ -250,19 +253,9 @@ async function load() {
     </section>
 
     <section class="panel">
-      <span class="lbl">How it spreads</span>
-      <div class="stats">
-        <div class="stat"><b>${n.stories}</b><span>stories carrying it</span></div>
-        <div class="stat"><b>${n.last_3d}</b><span>in the last 3 days (${n.prev_3d} the 3 days before)</span></div>
-        <div class="stat"><b>${few ? "–" : "R " + (ep.r ?? "–")}</b><span>${esc(pace)}</span></div>
-        <div class="stat"><b>${n.brand_count}</b><span>brands hit</span></div>
-      </div>
-      <div class="chart">${bars(n.per_day_14d || [])}</div>
-    </section>
-
-    <section class="panel">
-      <span class="lbl">What it costs brands</span>
-      <div id="impact"><div class="empty">Loading…</div></div>
+      <span class="lbl">Stories carrying it</span>
+      <div class="list">${n.carriers.map(c => `<div class="li"><a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title)}</a>
+        <div class="m">${c.brand ? `<span>${esc(c.brand)}</span>` : ""}<span>${day(c.ts)}</span>${c.status === "LISTED" ? `<span style="color:var(--amber);font-weight:700">on the board now</span>` : c.status ? `<span>${esc(c.status.toLowerCase())}</span>` : ""}</div></div>`).join("")}</div>
     </section>
 
     <section class="panel">
@@ -289,20 +282,30 @@ async function load() {
       ${whoHtml(n.carried_by)}
     </section>
 
+    <section class="panel">
+      <span class="lbl">How it spreads</span>
+      <div class="stats">
+        <div class="stat"><b>${n.stories}</b><span>stories carrying it</span></div>
+        <div class="stat"><b>${n.last_3d}</b><span>in the last 3 days (${n.prev_3d} the 3 days before)</span></div>
+        <div class="stat"><b>${esc(phase)}</b><span>${esc(pace)}</span></div>
+        <div class="stat"><b>${n.brand_count}</b><span>brands hit</span></div>
+      </div>
+      <div class="chart">${bars(n.per_day_14d || [])}</div>
+    </section>
+
     ${n.variants && n.variants.length ? `<section class="panel"><span class="lbl">How it mutates — the new twist each story adds</span>
       <div class="list">${n.variants.map(v => `<div class="li"><span>${esc(v.text)}</span><div class="m">${v.brand ? `<span>${esc(v.brand)}</span>` : ""}<span>${day(v.ts)}</span></div></div>`).join("")}</div></section>` : ""}
-
-    <section class="panel">
-      <span class="lbl">Stories carrying it</span>
-      <div class="list">${n.carriers.map(c => `<div class="li"><a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title)}</a>
-        <div class="m">${c.brand ? `<span>${esc(c.brand)}</span>` : ""}<span>${day(c.ts)}</span>${c.status === "LISTED" ? `<span style="color:var(--amber);font-weight:700">on the board now</span>` : c.status ? `<span>${esc(c.status.toLowerCase())}</span>` : ""}</div></div>`).join("")}</div>
-    </section>
 
     <section class="panel">
       <span class="lbl">Linked narratives</span>
       ${n.related && n.related.length ? `<div class="list">${n.related.map(r => `<div class="li"><a href="/n/${r.id}">“${esc(r.name)}”</a>
           <div class="m">${r.meaning ? `<span>close in meaning (${Math.round(r.meaning * 100)}%)</span>` : ""}${r.brands.length ? `<span>same brands: ${r.brands.map(esc).join(", ")}</span>` : ""}</div></div>`).join("")}</div>`
         : `<div class="empty">No linked narrative right now.</div>`}
+    </section>
+
+    <section class="panel">
+      <span class="lbl">What it costs brands · for companies</span>
+      <div id="impact"><div class="empty">Loading…</div></div>
     </section>`;
   loadBets();
   loadImpact(id);

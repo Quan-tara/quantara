@@ -1,8 +1,8 @@
 """
 Story discovery — find food stories on Bluesky BEFORE the news has them
 =======================================================================
-Every collector run (15 min) we check a rotating batch of food brands on Bluesky:
-how many English posts mention the brand in the last 3 hours?
+Every collector run (15 min) we count, for a rotating batch of food brands, the posts of the last 3 hours that name
+the brand among EVERY public English post the stream kept as about food & drink companies (engine/stream, 6 Dec 2026).
 Each brand is compared with its OWN normal level (median of its readings over the last
 7 days). A SPIKE = at least 15 posts and at least 3× normal.
 
@@ -46,7 +46,7 @@ def brands():
     from engine.everyday import FOOD_BRANDS, GROCERS, NON_US_BRANDS
     out = []
     for b in FOOD_BRANDS + GROCERS + _EXTRA:
-        if b not in _AMBIGUOUS and b not in out and b not in NON_US_BRANDS:   # US brands only
+        if b not in out and b not in NON_US_BRANDS:   # US brands only (6 Dec 2026: no names left out — the stream reads meaning)
             out.append(b)
     return out
 
@@ -62,20 +62,7 @@ know think see say said look looks thing things way day days week ever never alw
 """.split())
 
 
-# a post that complains about the brand (not just mentions it: "custard at Culver's after dinner")
-COMPLAINT_RX = re.compile(
-    r"\bboycott|\bnever again\b|\bdone with\b|\bnever (?:going|eating|buying|ordering)\b|\bstop (?:buying|eating|going)\b|"
-    r"\bdisgust|\bgross\b|\bsick\b|food poisoning|\bundercooked\b|\braw\b|\bhair in\b|\bbug in\b|\bmold|\brecall|"
-    r"\boverpriced\b|\brip-?off\b|\bripoff\b|\btoo expensive\b|\bprices? (?:went|are|is) (?:up|insane|crazy|ridiculous)|"
-    r"\bshrinkflation|\bsmaller\b|\bscam\b|\bworst\b|\bterrible\b|\bawful\b|\bhorrible\b|\bfurious\b|\boutrage|"
-    r"\bpissed\b|\bangry\b|\bfuck(?:ing)? (?:you|off|them)\b|\bshame on\b|\brude\b|\blawsuit\b|\bsued?\b|"
-    r"\bstrike\b|\bunion[- ]?bust|\blayoffs?\b|\bfired\b|\bunderpa(?:y|id)\b|\bcancel(?:led|ing)? my\b|\bwent downhill\b|"
-    r"\bnot worth\b|\bwhat happened to\b|\bruin(?:ed|s)?\b", re.I)
 COMPLAINT_SHARE, COMPLAINT_MIN = 0.25, 5
-
-
-def complaints(texts):
-    return sum(1 for t in texts if COMPLAINT_RX.search(t or ""))
 
 
 def _topic(texts, brand):
@@ -96,9 +83,12 @@ def _topic(texts, brand):
 
 
 def run_discovery():
-    from engine.social import configured, search, _state as sstate
-    if not configured() or time.time() < sstate["blocked_until"]:
-        return
+    """6 Dec 2026: counts come from EVERY public post the stream kept as about food & drink companies (engine/stream),
+    not from a Bluesky search — so "Target practice" or "subway delays" never count for the brand, and the brands
+    whose names are everyday words are no longer left out. A complaint is a post the trouble reading (taught by the AI,
+    engine/stream_model) scores as criticism, anger, ridicule or worry — no word list."""
+    from engine import stream as ST
+    from engine.stream_match import _names
     all_b = brands()
     batch = [all_b[(_state["pos"] + i) % len(all_b)] for i in range(min(BATCH, len(all_b)))]
     _state["pos"] = (_state["pos"] + len(batch)) % len(all_b)
@@ -106,37 +96,33 @@ def run_discovery():
     spikes, checked = [], 0
     try:
         now = time.time()
+        connected = sum(r.seconds or 0 for r in session.query(ST.StreamHour)
+                        .filter(ST.StreamHour.hour >= int((now - WINDOW_H * 3600) // 3600)).all())
+        if connected < 0.8 * WINDOW_H * 3600:
+            return                                   # the stream was not running the whole window: no fair count
+        posts = session.query(ST.StreamPost).filter(ST.StreamPost.ts >= now - WINDOW_H * 3600).all()
         for b in batch:
             rec = BrandBuzz(brand=b, ts=now)
-            try:
-                res = search(f'"{b}"', hours=WINDOW_H)
-                from engine.everyday import blocked_title
-                food = [t for t in res["texts"] if not blocked_title((t or "").lower(), t or "")]
-                res["brand_total"], res["texts"] = len(food), food
-                prev = [p for (p,) in session.query(BrandBuzz.posts)      # posts only: the rows carry big JSON
-                        .filter(BrandBuzz.brand == b, BrandBuzz.status == "OK",
-                                BrandBuzz.ts >= now - HISTORY_D * 86400).all() if p is not None]
-                base = statistics.median(prev) if len(prev) >= MIN_HISTORY else None
-                rec.posts, rec.baseline = res["brand_total"], base
-                rec.complaints = complaints(food)
-                rec.spike = bool(base is not None and res["brand_total"] >= SPIKE_MIN
-                                 and res["brand_total"] >= SPIKE_X * max(base, 3))
-                if rec.spike or res["brand_total"] >= SPIKE_MIN:
-                    rec.words = json.dumps(_topic(res["texts"], b))
-                    rec.top_post = json.dumps(res["top_post"]) if res["top_post"] else None
-                if rec.spike:
-                    spikes.append(f"{b} {res['brand_total']} posts ({res['brand_total'] / max(base, 3):.1f}×) "
-                                  f"→ {', '.join(json.loads(rec.words or '[]'))}")
-            except Exception as e:
-                rec.status, rec.error = "ERROR", str(e)[:300]
-                if "429" in str(e) or "login" in str(e):
-                    session.add(rec)
-                    break
+            mine = [p for p in posts if _names(p.text, b)]
+            prev = [x for (x,) in session.query(BrandBuzz.posts)
+                    .filter(BrandBuzz.brand == b, BrandBuzz.status == "OK", BrandBuzz.ts >= now - HISTORY_D * 86400).all() if x is not None]
+            base = statistics.median(prev) if len(prev) >= MIN_HISTORY else None
+            rec.posts, rec.baseline = len(mine), base
+            tr = [p.trouble for p in mine if p.trouble is not None]
+            rec.complaints = sum(1 for x in tr if x >= 0.5) if tr or not mine else None
+            rec.spike = bool(base is not None and len(mine) >= SPIKE_MIN and len(mine) >= SPIKE_X * max(base, 3))
+            if rec.spike or len(mine) >= SPIKE_MIN:
+                rec.words = json.dumps(_topic([p.text for p in mine], b))
+                top = max(mine, key=lambda p: (p.likes or 0) + 2 * (p.reposts or 0) + (p.trouble or 0))
+                rec.top_post = json.dumps({"text": top.text[:280], "handle": top.handle or "", "likes": top.likes or 0,
+                                           "reposts": top.reposts or 0,
+                                           "url": f"https://bsky.app/profile/{top.handle or top.did}/post/{top.uri.rsplit('/', 1)[-1]}"})
+            if rec.spike:
+                spikes.append(f"{b} {len(mine)} posts ({len(mine) / max(base, 3):.1f}×) → {', '.join(json.loads(rec.words or '[]'))}")
             session.add(rec)
             checked += 1
-            time.sleep(0.5)
         session.commit()
-        print(f"🔎 discovery: {checked} brands checked on Bluesky"
+        print(f"🔎 discovery: {checked} brands counted in the stream"
               + (f" — RISING: {'; '.join(spikes)}" if spikes else " — nothing rising"))
     finally:
         session.close()

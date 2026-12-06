@@ -6,7 +6,7 @@ circle of accounts that follow each other dies there; one that shows up in sever
 crossed a bridge and can reach the mainstream.
 
 For every listed 'Will it tip?' story, every BRIDGES_EVERY_H hours (read-only Bluesky API):
-  1. the posts about it (same search as the voices check), distinct authors
+  1. the posts about it (every public post matched by meaning and AI-checked, engine/stream_match), distinct authors
   2. for up to SAMPLE authors (most engaged first): who they follow (first page) and their follower counts
   3. groups = separate clusters among those authors when follow links join them (connected components)
 Recorded: authors, groups, share of the biggest group, combined audience, big accounts (10k+ followers).
@@ -127,7 +127,6 @@ def measure(posts):
 
 def run(session):
     from engine import social as S
-    from engine.voices import _search_posts
     import json
     if not S.configured() or time.time() < S._state.get("blocked_until", 0):
         return 0
@@ -142,26 +141,16 @@ def run(session):
         last = session.query(StoryBridges.ts).filter(StoryBridges.sid == n.sid).order_by(StoryBridges.ts.desc()).first()
         if last and time.time() - last[0] < BRIDGES_EVERY_H * 3600:
             continue
-        brand = b.get("company") or snap.get("lead_brand")
-        terms = S.story_terms([snap.get("listed_title") or n.title], brand)
         rec = StoryBridges(sid=n.sid, ts=time.time())
-        if not terms:
-            rec.status = "NO_TERMS"
-        else:
-            try:
-                posts = [p for p in _search_posts(f'"{terms[0]}"')
-                         if S._matches((p.get("record") or {}).get("text"), terms[1])]
-                posts = S.about_posts(n.sid, snap.get("listed_title") or n.title, brand, posts)
-                if posts is None:
-                    rec.status = "UNCHECKED"          # AI not available: nothing drawn from unchecked posts
-                else:
-                    m = measure(posts)
-                    for k, v in m.items():
-                        setattr(rec, k, v)
-                    rec.checked = 1
-            except Exception as e:
-                rec.status = "ERROR"
-                print(f"⚠️ bridges {n.sid}: {e}")
+        try:                                          # 6 Dec 2026: the story's posts from the stream, already AI-checked
+            from engine.stream_match import story_posts
+            m = measure(story_posts(session, n.sid, hours=48))
+            for k, v in m.items():
+                setattr(rec, k, v)
+            rec.checked = 1
+        except Exception as e:
+            rec.status = "ERROR"
+            print(f"⚠️ bridges {n.sid}: {e}")
         session.add(rec)
         done += 1
     session.commit()

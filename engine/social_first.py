@@ -130,11 +130,13 @@ def list_new(session, now, room, arena="everyday", ask=None, search=None):
         if recently_listed(session, c["brand"], now, arena):
             continue
         try:                                     # 29 Nov 2026: only a surge about one specific thing is listed
-            if search is None:
-                from engine.social import search as search_
+            if search is None:                   # 6 Dec 2026: the brand's posts from the stream (every post, by meaning)
+                from engine import stream as ST
+                from engine.stream_match import _names
+                texts = [p.text for p in session.query(ST.StreamPost).filter(ST.StreamPost.ts >= now - 6 * 3600).all()
+                         if _names(p.text, c["brand"])][-60:]
             else:
-                search_ = search
-            texts = search_(f'"{c["brand"]}"', hours=6).get("texts") or []
+                texts = search(f'"{c["brand"]}"', hours=6).get("texts") or []
         except Exception:
             texts = [(c.get("top_post") or {}).get("text") or ""] if isinstance(c.get("top_post"), dict) else []
         ok, what = specific(shown(c["brand"]), [t for t in texts if t], ask)

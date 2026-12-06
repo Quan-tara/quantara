@@ -12,12 +12,11 @@ MIN_POSTS posts in the last WINDOW_H. One AI call reads up to AI_POSTS posts and
   6 stance       agree / disagree with the belief; identity: speaking as a member of a group (and which groups)
   7 action       saying they will or did act on it — boycott, switch, stop buying, complain, cancel (and which)
 
-A fixed word list gives anger, disgust, fear, mockery, betrayal and action shares from the same posts, independent of
-the AI. The second model re-reads a sample once a day (engine/audit, "meaning"), so the readings check themselves.
+No word lists: the second model re-reads the same posts once a day (engine/audit, "meaning") and must land within 0.2
+on every headline dimension, so the readings check themselves.
 Recorded for the narrative page and the impact layer (step 4); nothing here moves bets, scores or the index.
 """
 import json
-import re
 import time
 
 from sqlalchemy import Column, Float, Integer, String, Text
@@ -35,15 +34,6 @@ EMOTIONS = ("anger", "disgust", "fear", "sadness", "amusement", "surprise")
 MORALS = ("care", "fairness", "loyalty", "authority", "sanctity", "liberty")
 HEADLINE = ("anger", "disgust", "fear", "amusement", "arousal", "betrayal", "mockery", "agree", "identity", "action")
 
-_W = {
-    "mockery": r"lol|lmao|lmfao|rofl|😂|🤣|💀|🤡|clown|clowns|joke|jokes|hilarious|meme|memes",
-    "betrayal": r"betray\w*|used to love|used to be (?:good|great)|trusted|sold out|lied to us|lying to us|loyal customer\w*|stabbed",
-    "action": r"boycott\w*|never (?:buying|buy|eating|going) |stop(?:ped)? buying|won'?t buy|not buying|switch(?:ed|ing)? to|"
-              r"cancel(?:led|ed|ing)?|done with|last time i|unsubscrib\w*|returning it|complain(?:ed|t)? to|filed a",
-}
-_RXW = {k: re.compile(r"\b(?:" + v + r")", re.I) for k, v in _W.items()}
-
-
 class MeaningTick(Base):
     __tablename__ = "meaning_ticks"
 
@@ -52,7 +42,7 @@ class MeaningTick(Base):
     ts        = Column(Float, nullable=False, index=True)
     posts     = Column(Integer, nullable=False)
     dims      = Column(Text, nullable=True)           # JSON: the AI reading (None when the AI was not available)
-    words     = Column(Text, nullable=False)          # JSON: the word-list reading
+    words     = Column(Text, nullable=True)           # unused since 6 Dec 2026 (word lists dropped)
     sample    = Column(Text, nullable=True)           # JSON: the post uris read, so the second model can read the same ones
     example   = Column(Text, nullable=True)
 
@@ -65,14 +55,6 @@ def _budget(now):
     if _calls["day"] != day:
         _calls.update(day=day, n=0)
     return DAILY_CALLS - _calls["n"]
-
-
-def word_shares(texts):
-    from engine.emotion import word_shares as ew
-    n = len(texts) or 1
-    out = ew(texts)
-    out.update({k: round(sum(1 for t in texts if rx.search(t or "")) / n, 3) for k, rx in _RXW.items()})
-    return out
 
 
 PROMPT = """Below are social-media posts by people carrying this belief about US food & drink companies:
@@ -156,9 +138,10 @@ def run(session=None, now=None, ask=None):
                     d = read(b.claim, texts, ask)
                 except Exception:
                     d = None
-            ex = (d or {}).pop("strongest", None) if d else None
-            session.add(MeaningTick(belief_id=b.id, ts=now, posts=len(ps), dims=json.dumps(d) if d else None,
-                                    words=json.dumps(word_shares(texts)), sample=json.dumps([p.uri for p in ps]),
+            if d is None:
+                continue                              # AI not available: no reading this time, never a guess
+            ex = d.pop("strongest", None)
+            session.add(MeaningTick(belief_id=b.id, ts=now, posts=len(ps), dims=json.dumps(d), sample=json.dumps([p.uri for p in ps]),
                                     example=json.dumps({"text": ex}) if ex else None))
             session.commit()
             done += 1
@@ -178,13 +161,12 @@ def for_belief(session, ids, days=14, now=None):
             .order_by(MeaningTick.ts).all())
     if not rows:
         return None
-    pts = []
-    for r in rows:
-        d, w = json.loads(r.dims) if r.dims else None, json.loads(r.words)
-        pts.append({"ts": r.ts, "posts": r.posts, "by": "ai" if d else "words", **(d or {k: w.get(k) for k in w})})
-    last_ai = next((json.loads(r.dims) for r in reversed(rows) if r.dims), None)
+    rows = [r for r in rows if r.dims]
+    if not rows:
+        return None
+    pts = [{"ts": r.ts, "posts": r.posts, **json.loads(r.dims)} for r in rows]
     ex = next((json.loads(r.example).get("text") for r in reversed(rows) if r.example), None)
-    return {"now": last_ai or pts[-1], "by": "ai" if last_ai else "words", "readings": len(rows), "posts": rows[-1].posts,
+    return {"now": pts[-1], "by": "ai", "readings": len(rows), "posts": rows[-1].posts,
             "points": pts, "example": ex,
             "trend": {k: trend([p.get(k) for p in pts]) for k in ("anger", "action", "mockery", "betrayal", "arousal")}}
 

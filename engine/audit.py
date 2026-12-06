@@ -251,10 +251,12 @@ def run(session, now=None, ask=None, force=False):
     out = {}
     from engine.communities import known_check as _communities_known
     from engine.meaning import check as _meaning
+    from engine.stream_model import recall_check as _stream_recall
     jobs = [("known", lambda: check_known(session, now)), ("communities", _communities_known)]
     if ask is not judge or configured():
         jobs = [("relevance", lambda: check_relevance(session, now, ask)), ("assign", lambda: check_assign(session, now, ask)),
-                ("pairs", lambda: check_pairs(session, now, ask)), ("meaning", lambda: _meaning(session, now, ask))] + jobs
+                ("pairs", lambda: check_pairs(session, now, ask)), ("meaning", lambda: _meaning(session, now, ask)),
+                ("stream", lambda: _stream_recall(session, now, ask))] + jobs
     for kind, fn in jobs:
         try:
             n, agree, bad = fn()
@@ -276,7 +278,8 @@ LABEL = {"relevance": "Posts kept as 'about the story' — second model agrees",
          "pairs": "Same-belief decisions at the current threshold — second model agrees",
          "known": "Known belief pairs with fixed answers — passed",
          "meaning": "7-dimension readings (emotions, mockery, action…) — second model within 0.2",
-         "communities": "Planted test map (4 known groups) — accounts put back in their own group"}
+         "communities": "Planted test map (4 known groups) — accounts put back in their own group",
+         "stream": "Bluesky food posts kept out of all food posts in the stream (estimated by the second model) — recall"}
 
 
 def report(session, now=None, days=30):

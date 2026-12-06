@@ -575,8 +575,8 @@ def collect_all_arenas():
         print(f"❌ narrative behaviour/history error: {e}")
     # 6 Dec 2026 (step 3): one gated collector of narrative posts replaces the emotion search; meaning (7 dimensions)
     # and the community map read only the posts it kept
-    for _label, _mod in (("narrative posts", "engine.narrative_posts"), ("meaning", "engine.meaning"),
-                         ("community map", "engine.communities")):
+    for _label, _mod in (("stream classifier", "engine.stream_model"), ("narrative posts", "engine.narrative_posts"),
+                         ("meaning", "engine.meaning"), ("community map", "engine.communities")):
         try:
             import importlib
             importlib.import_module(_mod).run()

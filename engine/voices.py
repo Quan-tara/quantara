@@ -29,27 +29,6 @@ BROAD_AUTHORS = 10            # "many voices"
 CONCENTRATED = 0.7            # top 3 accounts carry 70%+ of the engagement
 
 
-def _search_posts(query, hours=48, pages=2):
-    from engine import social as S
-    from datetime import datetime, timedelta, timezone
-    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    posts, cursor = [], None
-    for _ in range(pages):
-        params = {"q": query, "limit": 100, "sort": "latest", "since": since, "lang": "en"}
-        if cursor:
-            params["cursor"] = cursor
-        r = requests.get(f"{S.PDS}/app.bsky.feed.searchPosts", params=params, timeout=20,
-                         headers={"Authorization": f"Bearer {S._login()}"})
-        if r.status_code != 200:
-            raise RuntimeError(f"search HTTP {r.status_code}")
-        d = r.json()
-        posts += d.get("posts", [])
-        cursor = d.get("cursor")
-        if not cursor or len(d.get("posts", [])) < 100:
-            break
-    return posts
-
-
 def measure(posts):
     """{posts, authors, concentration, top_handle} for a list of Bluesky posts."""
     eng = {}
@@ -76,9 +55,6 @@ def label(authors, conc):
 
 def run_checks(session, rows):
     """Measure voices for the strongest counting stories that are due (recorded only)."""
-    from engine import social as S
-    if not S.configured() or time.time() < S._state.get("blocked_until", 0):
-        return 0
     done = 0
     for r in [x for x in rows if (x.get("weighted") or 0) > 0][:8]:
         if done >= CHECKS_PER_RUN:
@@ -87,25 +63,16 @@ def run_checks(session, rows):
                 .order_by(StoryVoices.ts.desc()).first())
         if last and time.time() - last[0] < RECHECK_H * 3600:
             continue
-        terms = S.story_terms([r.get("title")], r.get("company"))
         rec = StoryVoices(sid=r["sid"], ts=time.time())
-        if not terms:
-            rec.status = "NO_TERMS"
-        else:
-            try:
-                posts = [p for p in _search_posts(f'"{terms[0]}"')
-                         if S._matches((p.get("record") or {}).get("text"), terms[1])]
-                posts = S.about_posts(r["sid"], r.get("title"), r.get("company"), posts)
-                if posts is None:
-                    rec.status = "UNCHECKED"          # AI not available: nothing counted from unchecked posts
-                else:
-                    m = measure(posts)
-                    rec.posts, rec.authors, rec.concentration, rec.top_handle = (m["posts"], m["authors"],
-                                                                                 m["concentration"], m["top_handle"])
-                    rec.checked = 1
-            except Exception as e:
-                rec.status = "ERROR"
-                print(f"⚠️ voices: {e}")
+        try:                                          # 6 Dec 2026: the story's posts from the stream, already AI-checked
+            from engine.stream_match import story_posts
+            m = measure(story_posts(session, r["sid"], hours=48))
+            rec.posts, rec.authors, rec.concentration, rec.top_handle = (m["posts"], m["authors"],
+                                                                         m["concentration"], m["top_handle"])
+            rec.checked = 1
+        except Exception as e:
+            rec.status = "ERROR"
+            print(f"⚠️ voices: {e}")
         session.add(rec)
         done += 1
     session.commit()

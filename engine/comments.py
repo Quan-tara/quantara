@@ -5,8 +5,7 @@ Much of the arguing about a food brand happens in the comments under its videos.
 we already have, we read up to 100 top comments under:
   • big brand videos found by the YouTube discovery (attention layer), and
   • the most-viewed videos of each story that counts in the index.
-For each video: comments read, how many complain (same complaint words as the Bluesky buzz), how many
-joke. At most PER_RUN videos every EVERY_S, each video again after RECHECK_H. One comment call costs 1
+For each video: comments read, how many complain (read by meaning since 6 Dec 2026, engine/stream_model). At most PER_RUN videos every EVERY_S, each video again after RECHECK_H. One comment call costs 1
 quota unit, so this adds well under 100 units a day.
 
 Recorded only: the share of complaining comments is stored on story warnings ('comment_complaints'),
@@ -59,12 +58,22 @@ def read(video_id):
 
 
 def score(texts):
-    from engine.discovery import COMPLAINT_RX
-    from engine.attention import RIDICULE_RX
-    laugh = re.compile(r"\blol\b|\blmao\b|\bhaha|😂|🤣|💀", re.I)
-    comp = [t for t in texts if COMPLAINT_RX.search(t)]
-    jokes = sum(1 for t in texts if RIDICULE_RX.search(t) or laugh.search(t))
-    return {"comments": len(texts), "complaints": len(comp), "jokes": jokes, "sample": comp[:3]}
+    """6 Dec 2026: complaints read by meaning — the stream's trouble reading (engine/stream_model, taught by the AI),
+    not a word list. Before that reading is trained, complaints stay unknown (None), never guessed."""
+    out = {"comments": len(texts), "complaints": None, "jokes": None, "sample": []}
+    if not texts:
+        return out
+    try:
+        from engine import stream as ST, stream_model as SM
+        m = SM.current()
+        if m is None or m.trouble is None:
+            return out
+        tr = m.score(ST.encode(texts))["trouble"]
+        comp = [t for t, x in zip(texts, tr) if x >= 0.5]
+        out.update(complaints=len(comp), sample=comp[:3])
+    except Exception as e:
+        print(f"⚠️ comments reading: {e}")
+    return out
 
 
 def run(session, rows):
@@ -112,6 +121,8 @@ def attach(session, rows):
     agg = {}
     for v in session.query(VideoComments).filter(VideoComments.sid.in_(sids), VideoComments.status == "OK",
                                                  VideoComments.ts >= time.time() - 3 * 86400).all():
+        if v.complaints is None:
+            continue                                  # not read by meaning (before the trouble reading existed)
         a = agg.setdefault(v.sid, [0, 0])
         a[0] += v.comments or 0
         a[1] += v.complaints or 0

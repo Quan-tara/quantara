@@ -55,42 +55,6 @@ def _matches(text, words):
     return any(re.search(r"\b" + re.escape(w), t) for w in words)
 
 
-def search(query, hours=24, must=None):
-    """Posts in the last `hours` matching the query → summary dict.
-    must = story words: only posts that also contain one of them are counted."""
-    since = (datetime.now(timezone.utc) - timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    posts, cursor = [], None
-    for page in range(PAGES):
-        params = {"q": query, "limit": 100, "sort": "latest", "since": since, "lang": "en"}
-        if cursor:
-            params["cursor"] = cursor
-        for attempt in (1, 2):
-            r = requests.get(f"{PDS}/app.bsky.feed.searchPosts", params=params, timeout=20,
-                             headers={"Authorization": f"Bearer {_login(force=attempt == 2)}"})
-            if r.status_code == 401 and attempt == 1:
-                continue                      # token expired → log in again once
-            break
-        if r.status_code != 200:
-            raise RuntimeError(f"search HTTP {r.status_code}: {r.text[:120]}")
-        d = r.json()
-        posts += d.get("posts", [])
-        cursor = d.get("cursor")
-        if not cursor or len(d.get("posts", [])) < 100:
-            break
-    brand_total = len(posts)
-    if must:
-        posts = [p for p in posts if _matches((p.get("record") or {}).get("text"), must)]
-    items = [_item(p) for p in posts]
-    out = summarize(items)
-    sample = out["sample"]
-    return {**out, "brand_total": brand_total, "items": items,
-            "texts": [((p.get("record") or {}).get("text") or "")[:300] for p in posts],
-            "handles": [((p.get("author") or {}).get("handle") or "") for p in posts],          # who posted (celebrity check)
-            "engagement": [(p.get("likeCount") or 0) + 2 * ((p.get("repostCount") or 0) + (p.get("quoteCount") or 0))
-                           for p in posts],
-            "top_post": sample[0] if sample else None}
-
-
 def _item(p):
     handle = (p.get("author") or {}).get("handle", "")
     rkey = (p.get("uri") or "").rsplit("/", 1)[-1]
@@ -152,47 +116,41 @@ def query_for(title_list, company):
     return f'"{t[0]}" + ' + "/".join(t[1]) if t else None
 
 
-def _check(session, sid, titles, company, check=True, ask=None):
-    """Every found post is read by the AI (engine/relevance) and only posts about this story are counted and
-    shown (1 Dec 2026). Unchecked results are stored as UNCHECKED and nothing reads them."""
-    q = query_for(titles, company)
-    terms = story_terms(titles, company)
-    rec = SocialSignal(sid=sid, ts=time.time(), source="bluesky", query=q)
-    if not terms:
-        rec.status, rec.error = "ERROR", "no search words for this story"
-    else:
-        try:
-            res = search(f'"{terms[0]}"', must=terms[1])
-            items = res.get("items") or []
-            if check:
-                from engine.relevance import about_story, status as rs
-                flags = about_story(sid, titles[0], terms[0], [x["text"] for x in items], ask)
-                if flags is None:
-                    rec.status, rec.error = "UNCHECKED", ("posts not checked for relevance: " + str(rs()["last_error"]))[:300]
-                    items = []
-                else:
-                    items = [x for x, ok in zip(items, flags) if ok]
-                    rec.checked = 1
+def _check(session, sid, titles, company, check=True, ask=None, pool=None, gate=None):
+    """6 Dec 2026: the posts come from EVERY public Bluesky post (engine/stream), matched to the story by meaning
+    (engine/stream_match) and kept only when the AI reads them as about this story (engine/relevance). No search
+    words. Unchecked results are stored as UNCHECKED and nothing reads them."""
+    from engine.stream_match import match_story, refresh_engagement, _eng
+    rec = SocialSignal(sid=sid, ts=time.time(), source="bluesky", query="every post, matched by meaning")
+    try:
+        if gate is None and ask is not None:
+            from engine.relevance import about_story
+            gate = lambda texts: about_story(sid, titles[0], company, texts, ask)
+        kept, status = match_story(session, sid, titles[0], company, gate=gate, pool=pool)
+        if status == "UNCHECKED":
+            from engine.relevance import status as rs
+            rec.status, rec.error = "UNCHECKED", ("posts not checked for relevance: " + str(rs()["last_error"]))[:300]
+        else:
+            refresh_engagement(session, [p.uri for p in kept])
+            items = [{"text": p.text[:280], "handle": p.handle or "", "likes": p.likes or 0, "reposts": p.reposts or 0,
+                      "quotes": 0, "replies": p.replies or 0,
+                      "url": f"https://bsky.app/profile/{p.handle or p.did}/post/{p.uri.rsplit('/', 1)[-1]}",
+                      "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(p.ts))} for p in kept]
             out = summarize(items)
             rec.posts, rec.likes, rec.reposts, rec.replies = out["posts"], out["likes"], out["reposts"], out["replies"]
             rec.sample = json.dumps(out["sample"])
-        except Exception as e:
-            rec.status, rec.error = "ERROR", str(e)[:300]
-            if "HTTP 429" in str(e) or "login" in str(e):
-                _state["blocked_until"] = time.time() + BACKOFF_MIN * 60
+            rec.checked = 1
+    except Exception as e:
+        session.rollback()
+        rec.status, rec.error = "ERROR", str(e)[:300]
     session.add(rec)
     session.commit()
     return rec
 
 
 def run_social_checks():
-    if not configured():
-        if not _state["warned"]:
-            print("💤 Bluesky not configured (BLUESKY_HANDLE / BLUESKY_APP_PASSWORD) — social buzz skipped")
-            _state["warned"] = True
-        return
-    if time.time() < _state["blocked_until"]:
-        return
+    """Listed stories every LISTED_EVERY_MIN, the strongest unlisted candidates every CANDIDATE_EVERY_MIN — from the
+    stream (engine/stream). Needs no Bluesky login for the matching; the login only adds likes and reposts."""
     session = SessionLocal()
     try:
         now = time.time()
@@ -203,9 +161,7 @@ def run_social_checks():
         for n in session.query(Narrative).filter(Narrative.status == "LISTED").all():
             if now - last.get(n.sid, 0) >= LISTED_EVERY_MIN * 60:
                 snap = json.loads(n.snapshot or "{}")
-                titles = [a["title"] for a in snap.get("articles", [])][:20] or [n.title]
-                jobs.append((n.sid, titles, snap.get("company"), True))
-        # strongest unlisted candidates of the food & drink arena
+                jobs.append((n.sid, [snap.get("listed_title") or n.title], snap.get("company") or snap.get("lead_brand")))
         import sqlalchemy as sa
         row = session.execute(sa.text("SELECT story_index FROM arena_readings WHERE arena = 'everyday' "
                                       "ORDER BY ts DESC LIMIT 1")).fetchone()
@@ -214,20 +170,18 @@ def run_social_checks():
                            key=lambda x: x.get("score") or 0, reverse=True)[:CANDIDATES_PER_RUN]
             for x in cands:
                 if now - last.get(x["sid"], 0) >= CANDIDATE_EVERY_MIN * 60:
-                    jobs.append((x["sid"], [x["title"]], x.get("company"), False))
-        done = 0
-        jobs = [j for j in jobs if query_for(j[1], j[2])]       # only stories with a clear company
-        for sid, titles, company, listed in jobs[:MAX_SEARCHES_RUN]:
-            rec = _check(session, sid, titles, company)          # listed stories first in `jobs`: they get the AI budget first
-            done += 1
-            if rec.status == "ERROR" and time.time() < _state["blocked_until"]:
-                print(f"⏸ Bluesky paused {BACKOFF_MIN} min: {rec.error}")
-                break
-            time.sleep(1)
-        if done:
-            ok = session.query(SocialSignal).filter(SocialSignal.source == "bluesky", SocialSignal.ts >= now).all()
-            print(f"🦋 bluesky: {done} stories checked — " +
-                  ", ".join(f"{(r.query or '—')[:25]}={r.posts if r.status == 'OK' else 'ERR'}" for r in ok[:6]))
+                    jobs.append((x["sid"], [x["title"]], x.get("company")))
+        if not jobs:
+            return
+        from engine.stream_match import recent
+        pool = recent(session, now)
+        if not pool[0]:
+            return                                   # the stream has nothing yet (just deployed, or not running)
+        done = []
+        for sid, titles, company in jobs[:MAX_SEARCHES_RUN]:   # listed stories first: they get the AI budget first
+            done.append(_check(session, sid, titles, company, pool=pool))
+        print(f"🦋 bluesky (stream): {len(done)} stories — " +
+              ", ".join(f"{r.sid[:6]}={r.posts if r.status == 'OK' else r.status}" for r in done[:6]))
     finally:
         session.close()
 

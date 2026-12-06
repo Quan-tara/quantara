@@ -102,74 +102,8 @@ def _ai(claim, texts, ask):
     return out
 
 
-def run(session=None, now=None, ask=None, search=None, lookup=None):
-    """Called from the collector. Reads up to MAX_PER_RUN narratives whose last reading is older than READ_EVERY_H."""
-    from engine import beliefs as B
-    if not B.enabled():
-        return 0
-    from engine import social as S
-    if search is None:
-        if not S.configured():
-            return 0
-        search = S.search
-    own = session is None
-    if own:
-        from db.database import SessionLocal
-        session = SessionLocal()
-    try:
-        now = now or time.time()
-        from engine.narrative_life import BeliefTerms
-        live = session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.last_ts >= now - 30 * 86400).all()
-        terms = {t.belief_id: t for t in session.query(BeliefTerms).filter(BeliefTerms.belief_id.in_([b.id for b in live])).all()}
-        last = {}
-        for bid, ts in session.query(EmotionTick.belief_id, EmotionTick.ts).filter(EmotionTick.ts >= now - READ_EVERY_H * 3600).all():
-            last[bid] = max(last.get(bid, 0), ts)
-        due = [b for b in sorted(live, key=lambda b: -b.last_ts) if b.id in terms and b.id not in last][:MAX_PER_RUN]
-        if ask is None:
-            from engine.narratives import ask_json as ask
-        done = 0
-        for b in due:
-            hist = json.loads(terms[b.id].history or "[]")
-            if not hist:
-                continue
-            q = hist[0]
-            try:
-                res = search(q, hours=HOURS)
-            except Exception as e:
-                print(f"⚠️ emotion {b.name}: {e}")
-                continue
-            texts = [t for t in (res.get("texts") or []) if t]
-            try:                                     # who posted: reach and celebrities (engine/celebrity)
-                from engine.celebrity import record_narrative
-                record_narrative(session, b.id, res, now, lookup=lookup)
-            except Exception as e:
-                print(f"⚠️ celebrity {b.name}: {e}")
-            w = word_shares(texts)
-            a = None
-            if len(texts) >= MIN_POSTS and _budget(now) > 0:
-                _calls["n"] += 1
-                try:
-                    a = _ai(b.claim, texts, ask)
-                except Exception:
-                    a = None
-            session.add(EmotionTick(belief_id=b.id, ts=now, posts=len(texts), query=q[:80],
-                                    anger=(a or {}).get("anger"), disgust=(a or {}).get("disgust"), fear=(a or {}).get("fear"),
-                                    w_anger=w["anger"], w_disgust=w["disgust"], w_fear=w["fear"],
-                                    example=json.dumps({"text": (a or {}).get("strongest")}) if a and a.get("strongest") else None))
-            session.commit()
-            done += 1
-        try:                                         # famous people named in the headlines (once a day)
-            from engine.celebrity import headlines
-            headlines(session, now, ask)
-        except Exception as e:
-            session.rollback()
-            print(f"⚠️ celebrity headlines: {e}")
-        if done:
-            print(f"😠 emotion: {done} narrative{'s' if done != 1 else ''} read")
-        return done
-    finally:
-        if own:
-            session.close()
+# 6 Dec 2026: the reading moved to engine/meaning (7 dimensions, from every post matched by meaning). This module keeps
+# the earlier readings (for_belief, report) so their history stays visible; nothing writes to it any more.
 
 
 def trend(vals):

@@ -406,11 +406,6 @@ def update_listings(stories, session, now=None, arena="food"):
         # delisted stories (removed by a moderator) don't use up the day's places
         today = _arena_filter(session.query(Narrative).filter(Narrative.listed_at >= now - 86400,
                                                               Narrative.status.notin_(["DELISTED", "SPOTTED", "CONFIRMED", "EXPIRED"])), arena).count()
-        try:                                      # "Will it go viral?" stories have their own daily cap
-            from engine.viral import listed_today as _viral_today
-            today -= _viral_today(session, now, arena)
-        except Exception:
-            pass
         room = max(0, rules["daily_cap"] - today)
     def listing_score(s):
         if not rules.get("stakes"):
@@ -529,18 +524,11 @@ def update_listings(stories, session, now=None, arena="food"):
         except Exception as e:
             session.rollback()
             print(f"⚠️ outlet recheck error: {e}")
-        try:                                      # 28 Nov 2026: viral stories that turned into trouble
-            from engine.viral import escalate as _viral_escalate
-            _viral_escalate(session, stories, now, arena)
+        try:                                      # 6 Dec 2026: "Will it go viral?" is retired — open ones are refunded once
+            retire_viral(session, now)
         except Exception as e:
             session.rollback()
-            print(f"⚠️ escalation error: {e}")
-        try:                                      # 28 Nov 2026: "Will it go viral?" everyday stories (engine/viral)
-            from engine.viral import list_new as _viral_new
-            _viral_new(session, stories, now, arena)
-        except Exception as e:
-            session.rollback()
-            print(f"⚠️ viral listing error: {e}")
+            print(f"⚠️ viral retire error: {e}")
 
     if rules.get("bet") == "tip":
         try:                                      # phase 2: timelines + company responses (recorded only)
@@ -624,7 +612,7 @@ TIP_GATE_V = 2      # bump when the 🔥 listing rule gets stricter: listings ma
 def recheck_tip(session, now, arena=None):
     """🔥 'Will it tip?' listings made under an older, looser rule that the current rule would not make are delisted
     (bets refunded) — once per story. Skips stories that already tipped, Bluesky-origin and escalated stories
-    (they are listed by their own rules), and viral stories (engine/viral.recheck)."""
+    (they are listed by their own rules)."""
     from engine.tipping import tip_gate
     q = session.query(Narrative).filter(Narrative.status == "LISTED")
     if arena:
@@ -684,12 +672,8 @@ def recheck_outlets(session, now, arena=None):
             n.snapshot = json.dumps(snap)
             continue
         at_listing = len(independent_outlets([a for a in arts if (a.get("ts") or 0) <= (n.listed_at or now)]))
-        if b.get("viral"):
-            from engine.viral import VIRAL_MIN_OUTLETS, VIRAL_MIN, VIRAL_GROWTH
-            need, target = VIRAL_MIN_OUTLETS, max(VIRAL_MIN, at_listing + VIRAL_GROWTH)
-        else:
-            need = rules_for(n.arena)["outlets"]
-            target = target_for(at_listing, b.get("rule") or {"outlets": need, "growth": 2})
+        need = rules_for(n.arena)["outlets"]
+        target = target_for(at_listing, b.get("rule") or {"outlets": need, "growth": 2})
         if at_listing < need:
             n.status, n.closed_at = "DELISTED", now
             snap["delisted"] = {"at": now, "why": f"only {at_listing} outlet(s) with their own story when listed — "
@@ -703,6 +687,26 @@ def recheck_outlets(session, now, arena=None):
         n.snapshot = json.dumps(snap)
     if n_done:
         session.flush()
+    return n_done
+
+
+def retire_viral(session, now):
+    """6 Dec 2026: the separate "Will it go viral?" game is gone (every bet is now about trouble for a brand, asked
+    through its narrative). Open viral listings close with all stakes returned. The stories themselves stay readable,
+    and one that carries a belief lives on inside that narrative."""
+    n_done = 0
+    for n in session.query(Narrative).filter(Narrative.status == "LISTED").all():
+        snap = json.loads(n.snapshot or "{}")
+        if not (snap.get("bet") or {}).get("viral"):
+            continue
+        n.status, n.closed_at = "DELISTED", now
+        snap["delisted"] = {"at": now, "why": "\"Will it go viral?\" was retired — every bet is now about trouble for a brand; stakes returned"}
+        n.snapshot = json.dumps(snap)
+        _settle(session, n.sid, refund=True)
+        n_done += 1
+    if n_done:
+        session.flush()
+        print(f"🧹 {n_done} \"Will it go viral?\" stor{'y' if n_done == 1 else 'ies'} closed, stakes returned")
     return n_done
 
 

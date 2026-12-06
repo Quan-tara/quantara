@@ -28,6 +28,7 @@ from sqlalchemy import Column, Float, Integer, String, Text
 from db.database import Base
 
 DAYS = 7
+KIND_DAYS = {"newbrand": 3}      # 6 Dec 2026: "another brand hit by the same complaint" settles in 3 days, not a week
 MAX_OPEN = 36                 # all narrative bets open at once
 NEXT_PER_NARRATIVE = 3
 MIN_STORIES = 4               # a narrative needs this many stories in 14 days to get bets
@@ -37,7 +38,7 @@ DEFAULT_YES = {"next": 0.15, "newbrand": 0.35, "spread": 0.40, "cross": 0.25}
 CROSS_MIN_AUTHORS = 10        # mapped people carrying it in 14 days before a cross-over bet opens
 
 QUESTION = {"next": "Will “{name}” hit {brand} within 7 days?",
-            "newbrand": "Will “{name}” reach a brand it hasn't hit yet within 7 days?",
+            "newbrand": "Will the same complaint — “{name}” — hit another brand within 3 days?",
             "spread": "Will “{name}” have more new stories in the next 7 days than in the last 7 ({base})?",
             "cross": "Will “{name}” reach a new community within 7 days?"}
 
@@ -141,7 +142,7 @@ def model_chance(session, kind, summary, n_exposed=1, share=None, days=None, don
     """Chance of YES over the `days` left (default: a whole bet), from the narrative's recent pace and its growth (reliable
     only for narratives old enough, engine/beliefs.epidemic), blended 50/50 with the history of the same kind of bet.
     spread: `done` stories already counted towards beating `base`."""
-    days = DAYS if days is None else max(0.0, days)
+    days = KIND_DAYS.get(kind, DAYS) if days is None else max(0.0, days)
     per = summary.get("per_day_14d") or [0] * 14
     last7 = sum(per[-7:])
     growth = (summary.get("epidemic") or {}).get("growth_per_day") or 0.0
@@ -159,6 +160,7 @@ def model_chance(session, kind, summary, n_exposed=1, share=None, days=None, don
             m = m * (share if share is not None else 1 / max(1, n_exposed)) * 0.8
     h = _history(session, kind)
     p = 0.5 * m + 0.5 * (h if h is not None else DEFAULT_YES[kind]) * (days / DAYS if kind != "spread" else 1)
+    # (the default for a kind is per week: a 3-day bet starts from 3/7 of it until its own history exists)
     return max(0.03, min(0.9, p)), h is None
 
 
@@ -244,7 +246,7 @@ def open_bets(session, now=None):
             ch, _early = model_chance(session, kind, x, n_exposed=len(exposed) or 1, share=shares.get(_norm(brand)) if brand else None)
             q = QUESTION[kind].format(name=b.name, brand=brand or "", base=last7)
             session.add(NarrativeBet(id=_id(b.id, kind, brand, now), belief_id=b.id, kind=kind, brand=brand, question=q[:240],
-                                     opened_at=now, closes_at=now + DAYS * 86400, status="OPEN", chance=round(ch, 4),
+                                     opened_at=now, closes_at=now + KIND_DAYS.get(kind, DAYS) * 86400, status="OPEN", chance=round(ch, 4),
                                      base=last7 if kind == "spread" else None,
                                      known=json.dumps(x["all_brands"] if kind == "newbrand" else cx["known"]) if kind in ("newbrand", "cross") else None))
             made += 1
@@ -486,7 +488,7 @@ def view(session, nb, user_id=None, now=None):
     now = now or time.time()
     m = market(session, nb.id)
     price = grow_price(100 * nb.chance, m.crowd_offset)
-    short = {"next": f"Hits {nb.brand} next?", "newbrand": "A new brand this week?",
+    short = {"next": f"Hits {nb.brand} next?", "newbrand": "Another brand hit within 3 days?",
              "spread": f"More stories next week than last ({nb.base})?", "cross": "Reaches a new community?"}[nb.kind]
     out = {"id": nb.id, "belief_id": nb.belief_id, "kind": nb.kind, "brand": nb.brand, "question": nb.question, "short": short,
            "opened_at": nb.opened_at, "closes_at": nb.closes_at, "status": nb.status, "outcome": nb.outcome,

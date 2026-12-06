@@ -745,3 +745,4 @@ from engine.celebrity import CelebTick  # noqa: E402,F401
 # framework step 1 (6 Dec 2026): meaning as numbers + the automatic checks
 from engine.embed import Embedding  # noqa: E402,F401
 from engine.audit import AuditTick, AuditPair  # noqa: E402,F401
+from engine.narrative_bets import NarrativeBet  # noqa: E402,F401

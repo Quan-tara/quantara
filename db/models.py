@@ -755,3 +755,5 @@ from engine.stream_match import StoryPost  # noqa: E402,F401
 from engine.belief_space import BeliefSpace  # noqa: E402,F401
 from engine.news_feed import NewsItem, NewsPair  # noqa: E402,F401
 from engine.tags import StoryTags  # noqa: E402,F401
+# framework step 4 (6 Dec 2026): impact per narrative, responses, the narrative index
+from engine.impact import HistBelief, ImpactHit, ResponseEvent, NarrativeIndexTick, IndexForward, IndexSwitch  # noqa: E402,F401

@@ -70,26 +70,17 @@ def _gn(q, region):
             f"&hl={ed[0]}&gl={ed[1]}&ceid={ed[2]}")
 
 RSS_FEEDS = [
+    # US only (6 Dec 2026): Quantara covers the US market; the UK, Irish, Australian, EU and German-language feeds are gone
     # Food-safety specialists
     ("https://www.foodsafetynews.com/feed/", "US"),
     ("https://www.fda.gov/about-fda/contact-fda/stay-informed/rss-feeds/recalls/rss.xml", "US"),
-    # Google News searches — several angles and editions
+    # Google News searches (US edition) — several angles
     (_gn("food+recall+contamination", "US"), "US"),
     (_gn("salmonella+OR+listeria+OR+%22e.+coli%22+outbreak", "US"), "US"),
-    (_gn("food+recall+OR+outbreak", "UK"), "UK"),
-    (_gn("food+allergy+alert+recall", "UK"), "UK"),
-    (_gn("food+safety+recall", "IE"), "EU"),
-    (_gn("food+recall", "AU"), "AU"),
-    # Europe — EU-level English coverage, then German-language news (DE/AT)
-    (_gn("RASFF+OR+EFSA+OR+%22food+alert%22+europe", "IE"), "EU"),
-    (_gn("Lebensmittel+R%C3%BCckruf", "DE"), "EU"),
-    (_gn("R%C3%BCckruf+Salmonellen+OR+Listerien+OR+EHEC", "DE"), "EU"),
-    (_gn("Lebensmittelwarnung+OR+Produktwarnung", "DE"), "EU"),
-    (_gn("Lebensmittel+R%C3%BCckruf", "AT"), "EU"),
-    # General business news (catches market impact)
-    ("https://feeds.bbci.co.uk/news/business/rss.xml", "UK"),
-    ("https://www.theguardian.com/business/rss", "UK"),
+    (_gn("food+allergy+alert+recall", "US"), "US"),
+    (_gn("FDA+OR+USDA+food+safety+warning", "US"), "US"),
 ]
+US_ONLY_SINCE = 1796572800      # 6 Dec 2026 16:00 UTC: the safety index's normal level is measured from US-only readings
 
 
 # ─────────────────────────────────────────────
@@ -1110,7 +1101,7 @@ RAW_FLOORS = {
 def get_baselines(session) -> dict:
     """Median of each raw metric over previous FSNI ticks (last 7 days)."""
     import sqlalchemy as sa
-    cutoff_ts = time.time() - BASELINE_DAYS * 24 * 3600
+    cutoff_ts = max(time.time() - BASELINE_DAYS * 24 * 3600, US_ONLY_SINCE)   # readings with the old feeds are not "normal"
     samples = {k: [] for k in RAW_FLOORS}
     try:
         rows = session.execute(

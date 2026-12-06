@@ -407,43 +407,36 @@ def same_brand_story(a, b):
     return ni._same_story(a, b)
 
 
-def extract_company(titles):
-    """Most likely company name across a story's headlines (or None).
-    Counts capitalised names that recur across headlines; names written capitalised in
-    a sentence-case headline (a strong proper-noun signal) and known brands get a bonus."""
-    score, shown = Counter(), {}
-    for t in titles or []:
-        words = t.split()
-        lower_share = sum(1 for w in words if w[:1].islower()) / max(1, len(words))
-        sentence_case = lower_share >= 0.35
-        seen = set()
-        for m in _CAP_RX.finditer(t):
-            name = _clean_name(m.group(0))
-            if not name:
-                continue
-            parts = name.split()
-            key = name.lower()
-            if key in seen:
-                continue
-            seen.add(key)
-            if not sentence_case and len(parts) > 2:      # Title Case run → keep the head of it
-                parts = parts[:2]
-                name, key = " ".join(parts), " ".join(parts).lower()
-                if key in seen:
-                    continue
-            w = 2.0 if sentence_case and m.start() > 0 else 1.0
-            if m.start() < len(t) * 0.45:          # names near the front are usually the subject
-                w += 0.5
-            if key in KNOWN_BRANDS or any(p.lower() in KNOWN_BRANDS for p in parts):
-                w += 1.5
-            score[key] += w
-            shown.setdefault(key, name)
-    if not score:
-        return None
-    key, best = score.most_common(1)[0]
-    if best < 2.0 and len(titles or []) > 1:
-        return None
-    return shown[key]
+COMPANY_CALLS_RUN = 3          # AI calls per reading for stories whose company is not known yet (20 headlines each)
+
+
+def company_by_meaning(stories, session=None):
+    """Which company each story is about. A brand from the known list named in its headlines; otherwise the AI reads the
+    headline once (engine/attention.judge: a US food & drink brand, or none — never a publication, a film, a place or a
+    capitalised word like "Need"), cached per headline. The biggest stories are read first; a story whose headline is not
+    read yet has no company until it is (nothing is guessed)."""
+    from engine.everyday import brand_in
+    from engine.attention import judge
+    own = session is None
+    if own:
+        from db.database import SessionLocal
+        session = SessionLocal()
+    try:
+        need = []
+        for s in stories:
+            s["company"] = brand_in(s.get("raw_titles") or [s.get("title") or ""])
+            if not s["company"]:
+                need.append(s)
+        need.sort(key=lambda s: -(s.get("story_score") or 0))
+        j = judge(session, [s.get("raw_title") or s.get("title") or "" for s in need], calls=COMPANY_CALLS_RUN)
+        session.commit()
+        for s in need:
+            b, _ = j.get((s.get("raw_title") or s.get("title") or "")[:300], (None, None))
+            s["company"] = b
+        return stories
+    finally:
+        if own:
+            session.close()
 
 
 # ─────────────────────────────────────────────
@@ -542,14 +535,16 @@ def collect_arena(name, profile):
     by_title = {}
     for a in articles:
         by_title.setdefault(a.get("raw_title") or a["title"], a)
+    try:                                                 # 6 Dec 2026: the company is read by meaning, not guessed
+        company_by_meaning(stories)
+    except Exception as e:
+        print(f"⚠️ [{name}] company by meaning: {e}")
+        for s in stories:
+            s.setdefault("company", None)
     for s in stories:
         s["arena"] = name
-        s["company"] = extract_company(s.get("raw_titles"))
         if name == "everyday":
-            from engine.everyday import sector_of, brand_in
-            # a known brand in the headlines always wins; a name guessed from a single
-            # headline ("Farm", "Parents"…) is too unreliable to keep
-            s["company"] = brand_in(s.get("raw_titles")) or (s["company"] if len(s.get("raw_titles") or []) >= 2 else None)
+            from engine.everyday import sector_of
             s["sector"] = ((s.get("categories") or [None])[0] if s.get("tags_by") == "ai" and (s.get("categories") or ["other"])[0] != "other"
                            else None) or sector_of(" ".join(s.get("raw_titles") or []).lower())
             tr = [by_title[t] for t in s.get("raw_titles") or [] if t in by_title and by_title[t].get("trend")]

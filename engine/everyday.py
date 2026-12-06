@@ -863,9 +863,7 @@ def _reddit_json_articles(children, sub, now):
         if not title or ts < cutoff:
             continue
         text = (title + " " + (d.get("selftext") or "")[:600]).lower()
-        if not pr["relevant"](text, title):
-            continue
-        out.append({"title": title, "source": src, "url": "https://www.reddit.com" + (d.get("permalink") or ""), "ts": ts,
+        out.append({"_text": text, "title": title, "source": src, "url": "https://www.reddit.com" + (d.get("permalink") or ""), "ts": ts,
                     "region": "US", "tokens": pr["tokens"](title), "hazards": pr["kinds"](text),
                     "categories": pr["categories"](text), "severity": pr["severity"](text),
                     "negativity": ni._negativity(text), "spread": ni._has_any(text, ni.SPREAD_TERMS), "raw_title": title,
@@ -888,9 +886,7 @@ def _reddit_articles(content, sub, now):
             continue
         summary = re.sub(r"<[^>]+>", " ", e.get("summary", "") or "")
         text = (title + " " + summary).lower()
-        if not pr["relevant"](text, title):
-            continue
-        out.append({"title": title, "source": src, "url": e.get("link", ""), "ts": ts, "region": "US",
+        out.append({"_text": text, "title": title, "source": src, "url": e.get("link", ""), "ts": ts, "region": "US",
                     "tokens": pr["tokens"](title), "hazards": pr["kinds"](text), "categories": pr["categories"](text),
                     "severity": pr["severity"](text), "negativity": ni._negativity(text),
                     "spread": ni._has_any(text, ni.SPREAD_TERMS), "raw_title": title})
@@ -959,10 +955,13 @@ def pull_reddit(seen=None):
             if a["ts"] >= cutoff and key not in seen:
                 seen.add(key)
                 out.append(dict(a))
+    out, how = by_meaning(out, lambda a: EVERYDAY_PROFILE["relevant"](a["_text"], a["title"]))
+    for a in out:
+        a.pop("_text", None)
     if gone:
         print(f"⚠️ reddit: r/{', r/'.join(gone)} not found / private — skipped for a week")
     print(f"👽 reddit ({_RD['mode']}): read {', '.join('r/' + s for s in read) or 'nothing new'} | {len(_RD['cache'])} subs in memory → "
-          f"{len(out)} relevant posts")
+          f"{len(out)} relevant posts ({how})")
     return out, {"reddit_ok": len(_RD["cache"])}
 
 
@@ -1036,16 +1035,10 @@ def pull_trending(seen=None):
                     continue
                 seen.add(key)
                 text = (title + " " + term).lower()
-                if ni._has_any(text, A.EXCLUDE_TERMS) or A.ROUNDUP_RX.search(title):
-                    continue
-                if not english_only(title) or blocked_title(text, title):
-                    continue
-                if ni._has_any(text, A.POLITICS_TERMS) and not ni._has_any(text, FOOD_BRANDS):
-                    continue
-                if not relatability(text, trending=True, title=title)[0]:
+                if not english_only(title):
                     continue
                 url = d.get("news_item_url", "")
-                out.append({
+                out.append({"_text": text,
                     "title": title, "source": src, "url": url, "ts": now,
                     "region": ni._outlet_region(url, region),
                     "tokens": _everyday_tokens(title), "hazards": _everyday_kinds(text),
@@ -1053,8 +1046,32 @@ def pull_trending(seen=None):
                     "negativity": ni._negativity(text), "spread": ni._has_any(text, ni.SPREAD_TERMS),
                     "raw_title": title, "trend": term, "traffic": traffic,
                 })
-    print(f"📈 [everyday] trends {ok}/{len(TRENDS_GEOS)} OK | {len(out)} relatable / {total} trending news items")
+    def _old_rule(a):
+        t, title = a["_text"], a["title"]
+        return not (ni._has_any(t, A.EXCLUDE_TERMS) or A.ROUNDUP_RX.search(title) or blocked_title(t, title)
+                    or (ni._has_any(t, A.POLITICS_TERMS) and not ni._has_any(t, FOOD_BRANDS))) \
+            and relatability(t, trending=True, title=title)[0]
+    out, how = by_meaning(out, _old_rule)
+    for a in out:
+        a.pop("_text", None)
+    print(f"📈 [everyday] trends {ok}/{len(TRENDS_GEOS)} OK | {len(out)} about food & drink / {total} trending news items ({how})")
     return out, {"trends_ok": ok}
+
+
+def by_meaning(items, old_rule):
+    """Keep the items the news classifier reads as about food & drink (engine/stream_model, by meaning; each kept item
+    carries its meaning vector). Until that classifier is trained, the old word rule decides. → (kept, how)."""
+    if not items:
+        return items, "by meaning"
+    try:
+        from engine.news_feed import meaning_gate
+        from engine import stream_model as SM
+        if SM.current(None, "news") is not None:
+            kept = meaning_gate(items)
+            return [a for a in kept if a.get("vec") is not None], "by meaning"
+    except Exception as e:
+        print(f"⚠️ by meaning: {e}")
+    return [a for a in items if old_rule(a)], "old word rule — news classifier not trained yet"
 
 
 def brand_in(titles):

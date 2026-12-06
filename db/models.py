@@ -761,3 +761,5 @@ from engine.news_feed import NewsItem, NewsPair  # noqa: E402,F401
 from engine.tags import StoryTags  # noqa: E402,F401
 # framework step 4 (6 Dec 2026): impact per narrative, responses, the narrative index
 from engine.impact import HistBelief, ImpactHit, ResponseEvent, NarrativeIndexTick, IndexForward, IndexSwitch  # noqa: E402,F401
+# framework step 5 (6 Dec 2026): the loss model
+from engine.loss import SwitchCost, HistResponse, LossEstimate  # noqa: E402,F401

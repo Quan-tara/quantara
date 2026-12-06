@@ -53,10 +53,10 @@ h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: v
 <div class="wrap">
   <div class="panel">
     <p class="lead">Big shifts rarely come from one story. They come from clusters of overlapping stories that reinforce each other.
-      Every story that counts in the Food Reputation Index is linked to its <b>theme</b> and its <b>brand</b>. The picture is live:
-      new stories appear as they are picked up, nodes swell and glow stronger as a story or theme gains weight, and stories that lose
+      Every story that carries a <b>narrative</b> (a belief people retell, read by meaning) is linked to it and to its <b>brand</b>. The picture is live:
+      new stories appear as they are picked up, nodes swell and glow stronger as a story or narrative gains weight, and stories that lose
       attention fade into the background. Rings mean <b>growing right now</b>.</p>
-    <svg id="g" role="img" aria-label="Live network of themes, brands and stories"></svg>
+    <svg id="g" role="img" aria-label="Live network of narratives, brands and stories"></svg>
     <div class="ctl">
       <span class="live" id="live">LIVE</span>
       <span class="mono" id="when"></span>
@@ -73,7 +73,7 @@ h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: v
     <div class="lead" style="font-size:13px">The beliefs the stories carry — one narrative, many brands. Shiller: the narrative spreads, the stories carry it.</div>
     <div id="beliefs"><div class="empty">Loading…</div></div>
     <h2 style="margin-top:18px">Spillover</h2>
-    <div class="lead" style="font-size:13px">A brand that joins a theme while another brand is already in it — trouble travelling across the industry.</div>
+    <div class="lead" style="font-size:13px">A brand that joins a narrative while another brand is already in it — trouble travelling across the industry.</div>
     <div id="spill"><div class="empty">Loading…</div></div>
   </div>
 </div>
@@ -93,10 +93,13 @@ h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: v
 <div class="tip" id="tip"></div>
 
 <script>
-const COLORS = { safety: "#ff3d5a", greedflation: "#ffb300", workers: "#00e676", ingredients: "#b388ff", fees: "#4dd0e1",
-                 culture: "#ff7ab6", automation: "#00c8f0" };
+// colour = the narrative's family (engine/storydna.FAMILIES)
+const COLORS = { safety: "#ff3d5a", prices: "#ffb300", shrinkflation: "#ffd166", workers: "#00e676", health: "#b388ff",
+                 service: "#4dd0e1", boycott: "#ff7ab6", change: "#00c8f0", other: "#7a95b8" };
+const FAMILY = { safety: "safety", prices: "prices", shrinkflation: "shrinkflation", workers: "workers", health: "health & ingredients",
+                 service: "how customers are treated", boycott: "boycotts & politics", change: "changes people dislike", other: "other" };
 const DARK = "#1a2236", BRAND = "#f8faff", BELIEF = "#c9b6ff", OTHER = "#7a95b8";
-const POLL_MS = 120000;               // the theme world is re-measured hourly; the server caches 10 min
+const POLL_MS = 120000;               // the server rebuilds the frames every 10 min
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const when = t => new Date(t * 1000).toLocaleString(undefined, { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
 const clamp = x => Math.max(0, Math.min(1, x));
@@ -120,10 +123,10 @@ const sim = d3.forceSimulation().alphaDecay(0.03).velocityDecay(0.4).alphaTarget
   .force("collide", d3.forceCollide(d => (d.r || 6) + 4));
 
 function baseColor(n) {
-  if (n.kind === "theme") return COLORS[themeKey(n.id)] || OTHER;
+  if (n.kind === "theme") return COLORS[n.family] || OTHER;      // "theme" nodes are the narratives
   if (n.kind === "brand") return BRAND;
   if (n.kind === "belief") return BELIEF;
-  return COLORS[n.theme] || OTHER;
+  return COLORS[(NODES.get("t:" + n.theme) || {}).family] || OTHER;
 }
 // more weight → bigger and stronger colour (from almost background to the full theme colour)
 const fill = n => d3.interpolateRgb(DARK, baseColor(n))(n.past ? 0.25 : 0.3 + 0.7 * clamp(n.t || 0));
@@ -131,7 +134,7 @@ const fill = n => d3.interpolateRgb(DARK, baseColor(n))(n.past ? 0.25 : 0.3 + 0.
 function setup(data) {
   D = data; NODES.clear();
   const ths = data.nodes.filter(n => n.kind === "theme");
-  ths.forEach((t, i) => {               // themes keep a home spot on a circle, so the picture stays readable
+  ths.forEach((t, i) => {               // narratives keep a home spot on a circle, so the picture stays readable
     const a = (i / Math.max(1, ths.length)) * 2 * Math.PI - Math.PI / 2;
     t.hx = W() / 2 + Math.cos(a) * Math.min(W(), H) * 0.32; t.hy = H / 2 + Math.sin(a) * H * 0.32;
   });
@@ -199,11 +202,12 @@ function render(i, dur) {
     .transition().duration(dur).attr("stroke", lc).attr("stroke-width", lw).attr("opacity", lo);
 
   const G = gN.selectAll("g.n").data(vis, d => d.id).join(
-      e => { const g = e.append("g").attr("class", "n").style("cursor", d => d.kind === "story" ? "pointer" : "default");
+      e => { const g = e.append("g").attr("class", "n").style("cursor", d => d.kind === "story" || d.kind === "theme" ? "pointer" : "default");
              g.append("circle").attr("class", "ring"); g.append("circle").attr("class", "main").attr("r", 0)
                .attr("stroke", "var(--bg)").attr("stroke-width", 1.5);
              g.on("mousemove", hover).on("mouseleave", () => { tip.style.display = "none"; })
-              .on("click", (ev, d) => { if (d.kind === "story") location.href = "/story/" + encodeURIComponent(d.sid); });
+              .on("click", (ev, d) => { if (d.kind === "story") location.href = "/story/" + encodeURIComponent(d.sid);
+                                       else if (d.kind === "theme") location.href = "/n/" + d.nid; });
              return g; },
       u => u, x => x.transition().duration(dur).style("opacity", 0).remove());
   G.classed("grow", d => d.grow);
@@ -216,7 +220,7 @@ function render(i, dur) {
       e => e.append("text").attr("text-anchor", "middle").attr("opacity", 0).style("pointer-events", "none")
             .attr("paint-order", "stroke").attr("stroke", "var(--bg)").attr("stroke-width", 3),
       u => u, x => x.remove())
-    .text(d => d.kind === "belief" ? "“" + d.label + "”" : d.label).attr("font-size", d => d.kind === "theme" ? 13 : 11)
+    .text(d => d.kind === "belief" || d.kind === "theme" ? "“" + d.label + "”" : d.label).attr("font-size", d => d.kind === "theme" ? 13 : 11)
     .attr("font-weight", d => d.kind === "theme" ? 700 : 500).attr("font-style", d => d.kind === "belief" ? "italic" : null)
     .attr("fill", d => d.kind === "theme" ? baseColor(d) : d.kind === "belief" ? BELIEF : "var(--text)")
     .transition().duration(dur).attr("opacity", d => d.kind === "theme" ? 0.5 + 0.5 * clamp(d.t) : d.on ? 1 : 0.3);
@@ -231,7 +235,7 @@ function hover(ev, d) {
   tip.innerHTML = d.kind === "story" ? `<b>${esc(d.brand || "")}</b><br>${esc(d.label)}<br><span style="color:var(--muted)">weight ${(d.w || 0).toFixed(1)}${trend}</span>`
     : d.kind === "belief" ? `<b>Narrative: “${esc(d.label)}”</b><br>carried by ${d.stories} stor${d.stories === 1 ? "y" : "ies"} here — across brands<span style="color:var(--muted)">${trend}</span>`
     : d.kind === "brand" ? `<b>${esc(d.label)}</b><br>${d.stories} stor${d.stories === 1 ? "y" : "ies"} in this period<span style="color:var(--muted)">${trend}</span>`
-    : `<b>${esc(d.label)}</b><br>strength ${(d.w || 0).toFixed(1)}<span style="color:var(--muted)">${trend}</span>`;
+    : `<b>Narrative: “${esc(d.label)}”</b><br>${esc(FAMILY[d.family] || d.family || "")} · weight of its stories this week ${(d.w || 0).toFixed(1)}<span style="color:var(--muted)">${trend}</span>`;
 }
 
 function rightNow(vis) {
@@ -269,7 +273,7 @@ async function start(days) {
   try { data = await fetchData(days); }
   catch (e) { document.getElementById("now").innerHTML = `<div class="empty">Could not load the network.</div>`; return; }
   if (!(data.frames || []).length || !data.nodes.length) {
-    svg.append("text").attr("class", "msg").text("No theme history in this period yet.").attr("x", W() / 2).attr("y", H / 2)
+    svg.append("text").attr("class", "msg").text("No narratives in this period yet.").attr("x", W() / 2).attr("y", H / 2)
       .attr("text-anchor", "middle").attr("fill", "var(--muted)");
     document.getElementById("spill").innerHTML = document.getElementById("now").innerHTML = `<div class="empty">Nothing yet.</div>`;
     return;
@@ -292,12 +296,14 @@ async function start(days) {
 }
 
 function legend() {
-  document.getElementById("legend").innerHTML = [...NODES.values()].filter(n => n.kind === "theme").map(t => `<span><i style="background:${baseColor(t)}"></i>${esc(t.label)}</span>`).join("")
-    + `<span><i style="background:${BRAND}"></i>brand</span><span><i style="background:${BELIEF}"></i>narrative — the belief stories carry, across brands</span><span>small dots = stories · bigger & brighter = more weight · dashed line = brands named in the same headline, or two narratives close in meaning</span>`;
+  const fams = [...new Set([...NODES.values()].filter(n => n.kind === "theme").map(n => n.family))];
+  document.getElementById("legend").innerHTML = fams.map(f => `<span><i style="background:${COLORS[f] || OTHER}"></i>${esc(FAMILY[f] || f)}</span>`).join("")
+    + `<span><i style="background:${BRAND}"></i>brand</span><span>big labelled nodes = narratives (colour = their family) · small dots = stories · bigger & brighter = more weight · dashed line = brands named in the same headline, or two narratives close in meaning</span>`;
 }
 
 // the narrative's epidemic in one line: R, and how fast it doubles or halves
 function epiLine(e) {
+  if (e.reliable === false) return "new · too few stories for a trend yet";
   const speed = e.doubling_days ? `doubles every ${e.doubling_days} d` : e.half_life_days ? `halves every ${e.half_life_days} d` : "";
   return `${e.phase} · R ${e.r}${speed ? " · " + speed : ""}`;
 }
@@ -321,7 +327,7 @@ async function loadBeliefs() {
 function spill() {
   const sp = D.spillover || [];
   const lbl = k => (NODES.get("t:" + k) || {}).label || k;
-  document.getElementById("spill").innerHTML = sp.length ? sp.slice().reverse().map(s => `<div class="item"><b>${esc(s.brand)}</b> joined <span style="color:${COLORS[s.theme] || "inherit"}">${esc(lbl(s.theme))}</span> after <b>${esc(s.after)}</b>${s.hours_after ? ` (${s.hours_after} h later)` : ""}<br><span class="mono">${when(s.at)}</span></div>`).join("")
+  document.getElementById("spill").innerHTML = sp.length ? sp.slice().reverse().map(s => `<div class="item"><b>${esc(s.brand)}</b> joined <a href="/n/${esc(s.theme)}" style="color:${COLORS[(NODES.get("t:" + s.theme) || {}).family] || "inherit"}">“${esc(lbl(s.theme))}”</a> after <b>${esc(s.after)}</b>${s.hours_after ? ` (${s.hours_after} h later)` : ""}<br><span class="mono">${when(s.at)}</span></div>`).join("")
     : `<div class="empty">No spillover in this period.</div>`;
 }
 

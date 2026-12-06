@@ -90,6 +90,10 @@ async def startup_event():
             "ALTER TABLE beliefs ADD COLUMN IF NOT EXISTS named_n INTEGER",
             "ALTER TABLE stream_labels ADD COLUMN IF NOT EXISTS domain VARCHAR(8)",
             "ALTER TABLE stream_models ADD COLUMN IF NOT EXISTS domain VARCHAR(8)",
+            "ALTER TABLE learned_brands ADD COLUMN IF NOT EXISTS checked INTEGER",
+            "ALTER TABLE brand_asks ADD COLUMN IF NOT EXISTS about VARCHAR(10)",
+            "ALTER TABLE brand_asks ADD COLUMN IF NOT EXISTS v INTEGER",
+            "ALTER TABLE attention_items ADD COLUMN IF NOT EXISTS v INTEGER",
         ]
         for _sql in _migrations:
             try:
@@ -2378,10 +2382,18 @@ def api_narrative_story(sid: str):
             d["spread_r"] = spread_rate(articles, now)
         except Exception:
             d["spread_r"] = None
-        try:
-            from engine.narratives import for_titles
-            d["narratives"] = for_titles(session, [d.get("title") or ""]).get(d.get("title") or "", [])
+        try:                                        # the narrative (belief) this story carries, or the one it corrects
+            from engine.beliefs import links_for
+            hit = links_for(session, [sid]).get(sid)
+            d["narratives"] = [{"id": hit[0], "name": hit[1]}] if hit else []
+            if not hit:
+                from engine.impact import ResponseEvent
+                from engine.beliefs import _resolve
+                ev = session.get(ResponseEvent, sid)
+                rb = _resolve(session, ev.belief_id) if ev and ev.belief_id and ev.kind == "correction" else None
+                d["corrects"] = {"id": rb.id, "name": rb.name} if rb else None
         except Exception:
+            session.rollback()
             d["narratives"] = []
         try:
             from db.models import HeadlineTone
@@ -2723,17 +2735,6 @@ def api_story_cave(sid: str, req: CaveReq):
         raise HTTPException(404, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
-
-
-@app.get("/api/narratives")
-def api_narratives():
-    """Big narratives across brands (test phase, recorded only)."""
-    from engine.narratives import board
-    session = SessionLocal()
-    try:
-        return board(session)
-    finally:
-        session.close()
 
 
 @app.get("/api/tipping/rule")

@@ -694,7 +694,7 @@ function bars14(v, w = 112, h = 26) {
 }
 function phaseLine(n) {
   const lbl = { spreading: "spreading", steady: "steady", fading: "fading", dormant: "quiet" }[n.phase] || n.phase || "new";
-  if ((n.last_3d || 0) + (n.prev_3d || 0) < 4)            // R and doubling times from 1–3 stories are noise
+  if (n.reliable === false || (n.last_3d || 0) + (n.prev_3d || 0) < 4)   // too young or too few stories: no trend (engine/beliefs.epidemic)
     return `<span class="phase">new</span><span style="font-size:11px;color:var(--muted)">too few stories for a trend yet</span>`;
   const pace = n.doubling_days ? ` · doubles every ${n.doubling_days} d` : n.half_life_days ? ` · halves every ${n.half_life_days} d` : "";
   return `<span class="phase ${n.phase || ""}">${lbl}</span><span class="mono" style="font-size:11px;color:var(--muted)">R ${n.r ?? "–"}${pace}</span>`;
@@ -762,7 +762,7 @@ async function board() {
         ${spark(s.spark)}
       </div>`}
       ${isOpen && s.bet && s.bet.kind === "tip" ? `<div class="ask" style="font-weight:700;font-size:13px">${s.bet.viral ? "📣 Will it go viral" : "🔥 Will it tip"} by ${DAYS[new Date(s.bet.closes_at * 1000).getDay()]}?</div>${tipProgress(s.bet)}` : ""}
-      ${!isOpen && s.bet && s.bet.kind === "tip" ? `<div class="ask" style="font-weight:700;font-size:13px">${s.bet.tipped ? "🔥 It tipped" : "💨 It faded"}</div>` : ""}
+      ${!isOpen && s.bet && s.bet.kind === "tip" ? `<div class="ask" style="font-weight:700;font-size:13px">${s.bet.tipped ? (s.bet.viral ? "📣 It went viral" : "🔥 It tipped") : (s.bet.viral ? "💨 It blew over" : "💨 It faded")}</div>` : ""}
       ${isOpen && s.bet && s.bet.kind === "cave" ? `<div class="ask" style="font-weight:700;font-size:13px">🏳️ Will ${esc(s.bet.company || s.company || "they")} back down by ${DAYS[new Date(s.bet.deadline * 1000).getDay()]}?</div>
         <div class="card-meta">${s.bet.hint ? `<span style="color:var(--amber)">⚠ possible cave spotted, waiting for confirmation</span>` : `<span>apologise · reverse · bring it back</span>`}
           ${s.bet.early_until > Date.now() / 1000 ? `<span style="color:var(--amber)">⚡ early bonus ${dur(s.bet.early_until - Date.now() / 1000)} left</span>` : ""}</div>` : ""}
@@ -845,8 +845,8 @@ async function candidates() {
       : d.stories.length ? `<div class="list">${d.stories.map(c => `<div class="li"><a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title)}</a>
           <div class="m"><b class="mono">${(c.score ?? 0).toFixed(1)}</b><span>${c.outlets} outlet${c.outlets === 1 ? "" : "s"}</span>${sectorTag(c.sector)}${c.company ? `<span>🏢 ${esc(c.company)}</span>` : ""}${trendTag(c.trending)}${c.buzz != null ? `<span title="Bluesky posts in the last 24h">🦋 ${c.buzz}</span>` : ""}${c.views != null ? `<span title="YouTube views, videos from the last 3 days">▶ ${fmtViews(c.views)}</span>` : ""}<span style="color:var(--dim)">${esc(c.why_not)}</span></div></div>`).join("")}</div>`
       : `<div class="empty">Nothing found in the latest reading.</div>`}
-    <div id="rising"></div><div id="narr"></div><div id="attn"></div><div id="miss"></div>`;
-  risingPanel(); narrPanel(); attnPanel(); missPanel();
+    <div id="rising"></div><div id="attn"></div><div id="miss"></div>`;
+  risingPanel(); attnPanel(); missPanel();
 }
 async function risingPanel() {
   const el = document.getElementById("rising"); if (!el) return;
@@ -859,27 +859,6 @@ async function risingPanel() {
     ${d.rising.length ? `<div class="list">${d.rising.map(row).join("")}</div>`
       : `<div class="note">Nothing spiking right now. A brand needs about 6 checks (≈ 8 hours) before a spike can be called.${d.busiest_now.length ? ` Busiest now: ${d.busiest_now.slice(0, 6).map(b => `${esc(b.brand)} ${b.posts_3h}`).join(" · ")}.` : ""}</div>`}`;
 }
-async function narrPanel() {
-  const el = document.getElementById("narr"); if (!el) return;
-  let d; try { d = await (await fetch("/api/narratives")).json(); } catch (e) { return; }
-  const col = st => st === "rising" || st === "back" ? "tag hot" : "tag";
-  const spark = sr => { if (!sr || sr.length < 2) return ""; const mx = Math.max(1, ...sr.map(p => p[1]));
-    const pts = sr.map((p, i) => `${(i / (sr.length - 1) * 80).toFixed(1)},${(18 - p[1] / mx * 16).toFixed(1)}`).join(" ");
-    return `<svg width="80" height="20" style="vertical-align:middle"><polyline points="${pts}" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>`; };
-  const row = n => `<div class="li"><span><b>${esc(n.label)}</b> <span class="${col(n.status)}">${esc(n.status)}</span>
-      ${n.new_brands && n.new_brands.length ? `<span class="tag on">new: ${esc(n.new_brands.join(", "))}</span>` : ""}</span>
-      <div class="m"><b class="mono">${(n.strength || 0).toFixed(1)}</b><span>${n.normal != null ? "normal " + n.normal : "no normal yet"}</span>${n.curve && n.curve.phase !== "too little data" ? `<span class="tag">curve: ${esc(n.curve.phase)}${n.curve.peak_eta_h > 0 ? ", peak in ~" + (n.curve.peak_eta_h >= 48 ? Math.round(n.curve.peak_eta_h / 24) + " days" : Math.round(n.curve.peak_eta_h) + " h") : ""}</span>` : ""}
-        <span>${n.stories} stor${n.stories === 1 ? "y" : "ies"}</span><span>${esc((n.brands || []).slice(0, 6).join(", ") || "no brand")}</span>${spark(n.series)}</div>
-      ${n.top && n.top.length ? `<div style="font-size:12px;color:var(--dim)">${n.top.slice(0, 2).map(t => `<a href="/story/${encodeURIComponent(t[1])}">${esc((t[0] || "").slice(0, 90))}</a>`).join(" · ")}</div>` : ""}</div>`;
-  el.innerHTML = `<div class="msec"><div class="msec-h"><span>3 · Big themes across brands</span><span class="tag">test · ${Math.min(d.hours, d.needed)}/${d.needed} hours of history</span></div>
-      <div class="msec-d">Every story that counts in the index is sorted into one of 7 fixed themes (prices, safety, workers…). US stories with real stakes but no national brand (a tipping debate, one restaurant's fee) count too, at half weight — they show where the industry is heading. A theme is "rising" at 1.5× its normal level with 2+ brands. Recorded only: nothing here changes scores, listing or bets.</div></div>
-    <div class="list">${d.narratives.map(row).join("")}</div>
-    <div class="msub">🌱 New themes the data found on its own</div>
-    <div class="note">Trouble stories about 2+ different brands that share distinctive words but fit none of the 7 themes. Seen on 3+ days → ready to become an 8th theme.</div>
-    ${(d.emerging || []).length ? `<div class="list">${d.emerging.map(e => `<div class="li"><span>${esc((e.title || "").split(" — ")[0])} ${e.ready ? `<span class="tag hot">ready to become a theme</span>` : ""}</span><div class="m"><b>${esc(e.brands || "")}</b><span>${esc(e.words || "")}</span><span>seen on ${e.days || 1} day${(e.days || 1) === 1 ? "" : "s"}</span><span>first ${esc(when(e.ts))}</span></div><div style="font-size:12px;color:var(--dim)">${esc(((e.title || "").split(" — ")[1] || "").slice(0, 200))}</div></div>`).join("")}</div>`
-      : `<div class="note">None yet: an emerging theme needs stories about 2+ different brands that share distinctive words and fit none of the 7 narratives.</div>`}
-    <div class="note">Curve: each narrative's running total is fitted with the simplest epidemic curve; growing / near peak / fading. Early in a rise the peak can't be placed reliably, so none is shown.</div>`;
-}
 async function attnPanel() {
   const el = document.getElementById("attn"); if (!el) return;
   let d; try { d = await (await fetch("/api/attention")).json(); } catch (e) { return; }
@@ -889,7 +868,7 @@ async function attnPanel() {
   const block = (label, arr, fmt, empty) => `<div class="msub">${label}</div>
     ${arr.length ? `<div class="list">${arr.map(i => item(i, fmt(i))).join("")}</div>` : `<div class="note">${empty}</div>`}`;
   const watch = (d.watch || []).filter(w => w.status !== "active");
-  el.innerHTML = `<div class="msec"><div class="msec-h"><span>4 · Attention before trouble</span><span class="tag">test · last 3 days</span></div>
+  el.innerHTML = `<div class="msec"><div class="msec-h"><span>3 · Attention before trouble</span><span class="tag">test · last 3 days</span></div>
       <div class="msec-d">Things that pull people towards a brand before there is real pressure: big videos, brands being laughed at, new names. Nothing here counts in the index; we check later whether attention comes before damage.</div></div>
     ${block("📺 Big videos about a brand", d.videos || [], i => "▶ " + views(i.size) + (i.comments && i.comments.comments ? ` · 💬 ${i.comments.comments} read, ${Math.round(100 * i.comments.complaints / i.comments.comments)}% complain` : ""), "No big brand video found yet — YouTube is searched every 2 hours.")}
     ${block("😂 Laughed at", d.ridicule || [], i => "score " + (i.size || 0).toFixed(1), "No brand being roasted in the news right now.")}
@@ -904,7 +883,7 @@ async function missPanel() {
   const lbl = { attention: "Attention spikes (Wikipedia)", price: "Share falls (beyond the market)" };
   const tag = { ahead: `<b style="color:var(--green)">seen ahead</b>`, same: `<b style="color:var(--amber)">seen, not early</b>`, missed: `<b style="color:var(--red)">missed</b>` };
   const evs = (d.events || []).filter(e => e.seen !== "ahead").slice(0, 12);
-  el.innerHTML = `<div class="msec"><div class="msec-h"><span>5 · What we missed</span><span class="tag">test · last ${d.days} days</span></div>
+  el.innerHTML = `<div class="msec"><div class="msec-h"><span>4 · What we missed</span><span class="tag">test · last ${d.days} days</span></div>
       <div class="msec-d">Checked backwards from real damage: for every brand with a sudden attention spike or a share fall beyond the market, did we have a story about it before? Every miss shows a gap (a word, a brand, a source). Pageviews also jump for good news and shares for earnings — the headlines show which it was. Recorded only.</div></div>
     ${Object.keys(k).length ? `<div class="list">${Object.entries(k).map(([kind, v]) => `<div class="li"><span>${esc(lbl[kind] || kind)}</span>
       <div class="m"><span>${v.shocks} shocks</span>${v.missed_not_reputation ? `<span>${v.missed_not_reputation} were business / good news — not counted</span>` : ""}<span>seen ahead ${pct(v.ahead_rate)}</span><b style="color:var(--red)">missed ${pct(v.miss_rate)}</b>${v.missed_unread ? `<span>(${v.missed_unread} misses not read yet)</span>` : ""}</div></div>`).join("")}</div>`
@@ -937,7 +916,8 @@ async function myStories() {
 function spreadHtml(d) {
   const r = d.spread_r, nar = (d.narratives || []);
   const tn = d.tone, toneWord = tn == null ? "not scored yet" : tn <= -0.7 ? "very negative" : tn <= -0.5 ? "negative" : tn < 0.3 ? "neutral" : "positive";
-  const narLine = `<div class="note">Big narrative: ${nar.length ? nar.map(x => `<b>${esc(x)}</b>`).join(" · ") : "none recognised"} · headline tone: <b>${tn == null ? "—" : (tn > 0 ? "+" : "") + tn.toFixed(1)}</b> ${toneWord} · recorded only.</div>`;
+  const narLine = `<div class="note">Narrative: ${nar.length ? nar.map(x => `<a href="/n/${x.id}"><b>“${esc(x.name)}”</b></a>`).join(" · ")
+    : d.corrects ? `corrects <a href="/n/${d.corrects.id}"><b>“${esc(d.corrects.name)}”</b></a>` : "none carried"} · headline tone: <b>${tn == null ? "—" : (tn > 0 ? "+" : "") + tn.toFixed(1)}</b> ${toneWord} · recorded only.</div>`;
   const vo = d.voices, pf = d.platforms;
   const voLine = vo || pf ? `<div class="note">${vo && !vo.authors ? "Who spreads it on Bluesky: nobody is posting about this story" : vo ? `Who spreads it on Bluesky: <b>${vo.authors}</b> different account${vo.authors === 1 ? "" : "s"}, top 3 carry <b>${Math.round((vo.concentration || 0) * 100)}%</b> of the engagement · ${esc(vo.label)}` : "Who spreads it: not checked yet"}${pf ? ` · seen on <b>${pf}</b> of 4 platforms (news, Bluesky, YouTube, Google searches)` : ""} · recorded only.</div>` : "";
   const yc = d.yt_comments;
@@ -1781,8 +1761,8 @@ function renderMarket() {
   if (MK.status !== "OPEN") {
     const mine = (MK.me || {}).positions || [];
     const lineRes = isTip() ? (MK.bet.tipped
-      ? `<b>It tipped</b>: ${MK.bet.tipped_why ? esc(MK.bet.tipped_why) : `${MK.bet.final_outlets || MK.bet.now} outlets and people talking about it beyond the news`}. <b>YES</b> won and paid 100 per unit (120 for early calls).`
-      : `<b>It faded</b>: it didn't reach ${MK.bet.target} outlets with people talking about it beyond the news in time. <b>NO</b> won and paid 100 per unit (120 for early calls).`)
+      ? `<b>${MK.bet.viral ? "It went viral" : "It tipped"}</b>: ${MK.bet.tipped_why ? esc(MK.bet.tipped_why) : `${MK.bet.final_outlets || MK.bet.now} outlets and people talking about it beyond the news`}. <b>YES</b> won and paid 100 per unit (120 for early calls).`
+      : `<b>${MK.bet.viral ? "It blew over" : "It faded"}</b>: it didn't reach ${MK.bet.target} outlets with people talking about it beyond the news in time. <b>NO</b> won and paid 100 per unit (120 for early calls).`)
       : isCave() ? (MK.bet.caved
       ? `<b>${esc(MK.bet.company || "The brand")} backed down</b>: <b>YES</b> won and paid 100 per unit (120 for early calls).`
       : `<b>${esc(MK.bet.company || "The brand")} held firm</b> for the whole week: <b>NO</b> won and paid 100 per unit (120 for early calls).`)

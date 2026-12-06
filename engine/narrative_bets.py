@@ -341,7 +341,7 @@ class _Subject:
 
     def __init__(self, nb):
         self.sid, self.title, self.chance = nb.id, nb.question, nb.chance
-        self.status = "LISTED" if nb.status == "OPEN" else "CLOSED"
+        self.status = "LISTED" if nb.status == "OPEN" and nb.kind not in RETIRED_KINDS else "CLOSED"   # retired: no new trades
         self.closes_at, self.listed_at = nb.closes_at, nb.opened_at
         self.last_score = self.final_score = None
 
@@ -386,7 +386,8 @@ def for_belief(session, belief_id, user_id=None, days=21, now=None):
     if not b:
         return []
     rows = (session.query(NarrativeBet).filter(NarrativeBet.belief_id.in_(_ids_into(session, b.id)),
-                                               NarrativeBet.opened_at >= now - days * 86400, NarrativeBet.status != "VOID")
+                                               NarrativeBet.opened_at >= now - days * 86400, NarrativeBet.status != "VOID",
+                                               ~((NarrativeBet.status == "OPEN") & NarrativeBet.kind.in_(RETIRED_KINDS)))
             .order_by(NarrativeBet.status != "OPEN", NarrativeBet.closes_at).all())
     return [view(session, nb, user_id, now) for nb in rows]
 
@@ -397,6 +398,7 @@ def open_for(session, belief_ids, now=None):
     out = {}
     if not belief_ids:
         return out
-    for nb in session.query(NarrativeBet).filter(NarrativeBet.belief_id.in_(list(belief_ids)), NarrativeBet.status == "OPEN").all():
+    for nb in session.query(NarrativeBet).filter(NarrativeBet.belief_id.in_(list(belief_ids)), NarrativeBet.status == "OPEN",
+                                                 NarrativeBet.kind.notin_(RETIRED_KINDS)).all():
         out.setdefault(nb.belief_id, []).append(view(session, nb, None, now))
     return out

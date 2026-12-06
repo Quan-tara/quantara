@@ -10,3 +10,6 @@ feedparser>=6.0.0
 requests>=2.31.0
 igraph>=0.11
 leidenalg>=0.10
+numpy>=1.26
+model2vec>=0.4
+websocket-client>=1.7

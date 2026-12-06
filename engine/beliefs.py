@@ -904,7 +904,11 @@ def _display(brand):
 def exposed_by_meaning(session, b, carriers, now=None):
     """Brands most exposed to a narrative = brands that have carried beliefs close to it in meaning before — in other live or
     past narratives, and in the past trouble episodes since 2023 (engine/impact). Each such story counts its similarity.
-    → [(brand, score)] best first, carriers left out. No popularity, no fixed themes: only what similar beliefs reached."""
+    → [(brand, score)] best first, carriers left out. No popularity, no fixed themes: only what similar beliefs reached.
+    6 Dec 2026: summing similarities made every narrative's guess the same (the brands with the most stories overall —
+    Starbucks, Skittles, Uncrustables — were "close" to everything). Now a story counts only by how far it is above the
+    closeness line, and a brand's total is divided by the square root of all its stories in the pool: a brand ranks high
+    when beliefs close to THIS one reached it, not because it is in the news a lot."""
     from engine import belief_space as BS
     if not b.centroid:
         return []
@@ -912,34 +916,32 @@ def exposed_by_meaning(session, b, carriers, now=None):
     near = j - EXPOSED_NEAR
     c = _vec(b)
     have = {bkey(x) for x in carriers}
-    score, shown = {}, {}
+    score, shown, base = {}, {}, {}
 
     def add(brand, sim):
         k = bkey(brand)
-        if k and k not in have:
-            score[k] = score.get(k, 0.0) + sim
+        if not k:
+            return
+        base[k] = base.get(k, 0) + 1                          # every story of the brand in the pool, close or not
+        if sim >= near and k not in have:
+            score[k] = score.get(k, 0.0) + (sim - near)
             if brand != brand.lower() or k not in shown:      # keep a properly written name when one is seen
                 shown[k] = _display(brand)
     others = session.query(Belief).filter(Belief.id != b.id, Belief.merged_into.is_(None), Belief.centroid.isnot(None)).all()
-    close = {}
-    for o in others:
-        x = BS.sim(c, _vec(o))
-        if x >= near:
-            close[o.id] = x
-    if close:
-        for bid, br, title in (session.query(BeliefLink.belief_id, BeliefLink.brand, BeliefLink.title)
-                               .filter(BeliefLink.belief_id.in_(list(close))).all()):
+    sims = {o.id: BS.sim(c, _vec(o)) for o in others}
+    if sims:
+        for bid, br in (session.query(BeliefLink.belief_id, BeliefLink.brand)
+                        .filter(BeliefLink.belief_id.in_(list(sims))).all()):
             if br:
-                add(br, close[bid])
+                add(br, sims[bid])
     try:
         from engine.impact import _space_items
         for v, r in _space_items(session):
-            x = BS.sim(v, c)
-            if x >= near:
-                add(r[4], x)
+            add(r[4], BS.sim(v, c))
     except Exception as e:
         print(f"⚠️ exposed (history): {e}")
-    return [(shown[k], round(v, 3)) for k, v in sorted(score.items(), key=lambda kv: -kv[1])][:EXPOSED_N]
+    ranked = {k: v / math.sqrt(base[k]) for k, v in score.items()}
+    return [(shown[k], round(v, 3)) for k, v in sorted(ranked.items(), key=lambda kv: -kv[1])][:EXPOSED_N]
 
 
 BIG_US = sorted(["Walmart", "Kroger", "Costco", "Target", "Aldi", "Albertsons", "Whole Foods", "Trader Joe's", "Publix",
@@ -1056,6 +1058,7 @@ def latest_tick(session, bid):
 EXPOSED_MIN_NAMED = 40       # brand guesses checked against what followed before they may be shown or bet on
 EXPOSED_MIN_HITS = 5
 EXPOSED_MIN_LIFT = 3.0       # …and they must come true at least 3× as often as a brand picked at random
+EXPOSED_SINCE = 1796583600   # 6 Dec 2026 19:00 UTC: the guess changed (no popularity) — only guesses from then on are judged
 _proven = {"ts": 0.0, "value": None}
 
 
@@ -1076,7 +1079,7 @@ def report(session, now=None, window_days=7):
     """Did 'exposed' predict the next brand? For snapshots older than the window: of the brands the narrative reached
     for the first time within the window, how many had been named as exposed."""
     now = now or time.time()
-    ticks = session.query(BeliefTick).filter(BeliefTick.ts <= now - window_days * 86400).all()
+    ticks = session.query(BeliefTick).filter(BeliefTick.ts <= now - window_days * 86400, BeliefTick.ts >= EXPOSED_SINCE).all()
     named = hit = joined = joined_named = 0
     chance_sum = 0.0
     pool = {bkey(b) for (b,) in session.query(BeliefLink.brand).filter(BeliefLink.brand.isnot(None)).distinct().all() if b}

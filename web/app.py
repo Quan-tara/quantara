@@ -1605,7 +1605,18 @@ def api_board_narratives():
     from engine.beliefs import board_live
     session = SessionLocal()
     try:
-        return board_live(session)
+        out = board_live(session)
+        try:
+            from engine.narrative_bets import open_for
+            bets = open_for(session, [n["id"] for n in out["narratives"]])
+            session.commit()
+        except Exception as e:
+            print(f"⚠️ narrative bets on board: {e}")
+            session.rollback()
+            bets = {}
+        for n in out["narratives"]:
+            n["bets"] = bets.get(n["id"], [])
+        return out
     finally:
         session.close()
 
@@ -1617,6 +1628,35 @@ def api_belief(bid: int):
     session = SessionLocal()
     try:
         return detail(session, bid)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    finally:
+        session.close()
+
+
+@app.get("/api/beliefs/{bid:int}/bets")
+def api_belief_bets(bid: int, user_id: str = None):
+    """The bets on one narrative (open first, then those settled in the last 3 weeks with their evidence)."""
+    from engine.narrative_bets import for_belief
+    session = SessionLocal()
+    try:
+        uid = parse_user_id(user_id) if user_id else None
+        out = for_belief(session, bid, uid)
+        session.commit()
+        return {"bets": out}
+    finally:
+        session.close()
+
+
+@app.post("/api/moderation/narrative-bets/{bet_id}/void")
+def api_narrative_bet_void(bet_id: str, user_id: str, reason: str = None):
+    from engine.story_comments import is_moderator
+    if not is_moderator(parse_user_id(user_id)):
+        raise HTTPException(403, "moderators only")
+    from engine.narrative_bets import void
+    session = SessionLocal()
+    try:
+        return void(session, bet_id[:16], reason)
     except LookupError as e:
         raise HTTPException(404, str(e))
     finally:
@@ -2842,7 +2882,7 @@ def api_story_trade(req: StoryTradeRequest):
 def api_story_account(user_id_str: str):
     """Credits and all story positions (open first) for one user."""
     from db.models import Narrative, StoryPosition, StoryMarket
-    from engine.story_market import account, close_value, base_for
+    from engine.story_market import account, close_value, price_base, subject
     uid = parse_user_id(user_id_str)
     session = SessionLocal()
     try:
@@ -2851,13 +2891,18 @@ def api_story_account(user_id_str: str):
         rows = session.query(StoryPosition).filter(StoryPosition.user_id == uid).all()
         sids = list({r.sid for r in rows}) or ["-"]
         nar = {n.sid: n for n in session.query(Narrative).filter(Narrative.sid.in_(sids)).all()}
+        for sid in sids:                                  # narrative bets (engine/narrative_bets) trade like stories
+            if sid not in nar and sid.startswith("nb"):
+                x = subject(session, sid)
+                if x:
+                    nar[sid] = x
         mk = {m.sid: m for m in session.query(StoryMarket).filter(StoryMarket.sid.in_(sids)).all()}
         out, open_value, pnl_total = [], 0.0, 0.0
         for r in rows:
             if r.status == "CLOSED" and not r.realized:
                 continue
             n, m = nar.get(r.sid), mk.get(r.sid)
-            value = (close_value(base_for(n) if n else 0, m.crowd_offset if m else 0, r.side, r.units)
+            value = (close_value(price_base(n) if n else 0, m.crowd_offset if m else 0, r.side, r.units)
                      if r.status == "OPEN" else (r.payout or 0))
             pnl = value - r.cost + r.realized
             if r.status == "OPEN":

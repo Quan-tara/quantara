@@ -46,6 +46,17 @@ h1 { font-size: 26px; line-height: 1.2; text-wrap: balance }
 .li .m { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted) }
 .chart { overflow-x: auto }
 .empty { color: var(--muted); font-size: 13px }
+.bet { background: var(--s2); border-radius: 6px; padding: 12px; display: grid; gap: 8px; min-width: 0 }
+.bet .q { font-size: 15px; font-weight: 600; line-height: 1.35 }
+.bet .m { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted) }
+.px { font-family: var(--mono); font-size: 18px; font-weight: 700 }
+.btn { font: 600 13px var(--sans); padding: 7px 14px; border-radius: 4px; border: 1px solid var(--border); background: var(--s3); color: var(--text); cursor: pointer }
+.btn.yes { border-color: var(--green); color: var(--green) } .btn.no { border-color: var(--red); color: var(--red) }
+.btn:disabled { opacity: .4; cursor: default }
+input.u { width: 64px; font: 13px var(--mono); padding: 6px; border-radius: 4px; border: 1px solid var(--border); background: var(--bg); color: var(--text) }
+.out { font-family: var(--mono); font-size: 11px; font-weight: 700; padding: 3px 8px; border-radius: 3px }
+.out.YES { background: var(--green); color: var(--bg) } .out.NO { background: var(--red); color: var(--bg) } .out.VOID { background: var(--s3); color: var(--muted) }
+.msg { font-size: 12px } .msg.err { color: var(--red) } .msg.ok { color: var(--green) }
 </style>
 
 <header>
@@ -59,6 +70,60 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const day = ts => new Date(ts * 1000).toLocaleDateString(undefined, { day: "2-digit", month: "short" });
 const pct = x => x == null ? "–" : Math.round(x * 100) + "%";
+const ME = (() => { try { const id = localStorage.getItem("q_user_id"); return id ? { id } : null; } catch (e) { return null; } })();
+const left = s => { if (s <= 0) return "closed"; const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600); return d ? `${d}d ${h}h left` : `${h}h left`; };
+
+function evidenceHtml(b) {
+  const e = b.evidence || {};
+  if (b.status === "VOID") return `<div class="muted" style="font-size:13px">${esc(e.why || "Cancelled — stakes returned.")}</div>`;
+  if (e.sid) return `<div style="font-size:13px">Decided by <a href="/story/${encodeURIComponent(e.sid)}">${esc(e.title)}</a>
+    <span class="muted">(${esc(e.brand || "")} · ${day(e.ts)} · checked by ${esc(e.confirmed_by)})</span></div>`;
+  if (e.stories != null) return `<div style="font-size:13px">${e.stories} new stor${e.stories === 1 ? "y" : "ies"} in the 7 days vs ${e.before} the 7 days before.</div>`;
+  return e.why ? `<div class="muted" style="font-size:13px">${esc(e.why)}</div>` : "";
+}
+
+function betHtml(b) {
+  const now = Date.now() / 1000;
+  const head = `<div class="q">${esc(b.question)}</div>`;
+  if (b.status !== "OPEN") return `<div class="bet">${head}<div class="row"><span class="out ${b.outcome || "VOID"}">${b.outcome || "VOID"}</span></div>${evidenceHtml(b)}</div>`;
+  const mine = (b.mine || []).map(p => `<span>you hold <b style="color:var(--text)">${p.units} ${p.side}</b> (paid ${Math.round(p.cost)})</span>`).join("");
+  const held = (b.mine || [])[0];
+  return `<div class="bet" id="b-${b.id}">${head}
+    <div class="row"><span>YES <span class="px" style="color:var(--green)">${Math.round(b.price)}</span></span>
+      <span>NO <span class="px" style="color:var(--red)">${Math.round(100 - b.price)}</span></span>
+      <span class="muted" style="font-size:12px">a winning unit pays 100</span></div>
+    <div class="m"><span>${left(b.closes_at - now)}</span><span>model ${Math.round(b.model)}%${b.early_estimate ? " · early estimate, no settled history yet" : ""}</span>${b.turned_down ? `<span>${b.turned_down} candidate stor${b.turned_down === 1 ? "y" : "ies"} turned down by the second check</span>` : ""}${mine}</div>
+    ${!ME ? `<div class="muted" style="font-size:13px">Log in on <a href="/stories">the board</a> to bet — you start with 10,000 credits.</div>`
+      : !b.trading_open ? `<div class="muted" style="font-size:13px">Trading has stopped — settling at the close.</div>`
+      : `<div class="row"><input class="u" type="number" min="1" max="50" value="10" aria-label="units">
+          <button class="btn yes" onclick="bet('${b.id}','GROW','OPEN')" ${held && held.side === "NO" ? "disabled" : ""}>Buy YES</button>
+          <button class="btn no" onclick="bet('${b.id}','FADE','OPEN')" ${held && held.side === "YES" ? "disabled" : ""}>Buy NO</button>
+          ${held ? `<button class="btn" onclick="bet('${b.id}','${held.side === "YES" ? "GROW" : "FADE"}','CLOSE')">Sell</button>` : ""}
+          <span class="msg"></span></div>`}
+  </div>`;
+}
+
+async function bet(id, side, action) {
+  const el = document.getElementById("b-" + id), msg = el.querySelector(".msg");
+  const units = +el.querySelector("input.u").value || 0;
+  const r = await fetch("/api/stories/trade", { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: ME.id, sid: id, side, action, units }) }).catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : {};
+  if (!r || !r.ok) { msg.className = "msg err"; msg.textContent = d.detail || "Could not trade"; return; }
+  await loadBets();
+  const m2 = document.querySelector(`#b-${id} .msg`);
+  if (m2) { m2.className = "msg ok"; m2.textContent = `Done at ${d.price} — balance ${Math.round(d.balance)}`; }
+}
+
+async function loadBets() {
+  const id = location.pathname.split("/").pop(), box = $("#bets");
+  if (!box) return;
+  let d = { bets: [] };
+  try { d = await (await fetch(`/api/beliefs/${encodeURIComponent(id)}/bets` + (ME ? "?user_id=" + encodeURIComponent(ME.id) : ""))).json(); } catch (e) { }
+  box.innerHTML = d.bets.length ? `<div class="list">${d.bets.map(betHtml).join("")}</div>
+      <div class="muted" style="font-size:12px">Settled from news stories only, never from social posts. A YES pays only after a second AI model confirms the deciding story carries this narrative.</div>`
+    : `<div class="empty">No bets on this narrative yet — they open once it has 4 or more stories in 14 days.</div>`;
+}
 
 function bars(v) {
   const W = 560, H = 120, m = Math.max(1, ...v), bw = W / v.length;
@@ -99,6 +164,11 @@ async function load() {
       <div class="claim">${esc(n.claim)}</div>
       ${n.action ? `<div class="muted">What it tells people to do: <b style="color:var(--text)">${esc(n.action)}</b></div>` : ""}
       <div class="muted" style="font-size:12px">First seen ${day(n.first_ts)} · last story ${day(n.last_ts)}</div>
+    </section>
+
+    <section class="panel">
+      <span class="lbl">Bets on this narrative</span>
+      <div id="bets"><div class="empty">Loading…</div></div>
     </section>
 
     <section class="panel">
@@ -146,6 +216,7 @@ async function load() {
           <div class="m">${r.meaning ? `<span>close in meaning (${Math.round(r.meaning * 100)}%)</span>` : ""}${r.brands.length ? `<span>same brands: ${r.brands.map(esc).join(", ")}</span>` : ""}</div></div>`).join("")}</div>`
         : `<div class="empty">No linked narrative right now.</div>`}
     </section>`;
+  loadBets();
 }
 load();
 </script>

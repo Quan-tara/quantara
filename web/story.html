@@ -710,10 +710,13 @@ function narrCard(n, bySid, now) {
     <div class="card-meta"><span><b>${n.stories}</b> stor${n.stories === 1 ? "y" : "ies"} in 14 days (${n.last_3d} in the last 3)</span>
       ${n.brand_count ? `<span>${n.brand_count} brand${n.brand_count === 1 ? "" : "s"}: ${n.brands.slice(0, 4).map(esc).join(", ")}${n.brand_count > 4 ? "…" : ""}</span>` : ""}</div>
     ${n.exposed && n.exposed.length ? `<div class="card-meta"><span style="color:var(--amber)">Exposed next: ${n.exposed.slice(0, 4).map(esc).join(", ")}</span></div>` : ""}
+    ${(n.bets || []).length ? `<div style="display:grid;gap:6px">${n.bets.map(b => `<a class="nbet" href="/n/${n.id}">
+        <span>🎯</span><span class="t" title="${esc(b.question)}">${esc(b.short || b.question)}</span>
+        <span class="mono">YES <b style="color:var(--green)">${Math.round(b.price)}</b> · ${dur(b.closes_at - now)}</span></a>`).join("")}</div>` : ""}
     ${bets.length ? `<div style="display:grid;gap:6px">${bets.map(s => `<a class="nbet" href="/story/${encodeURIComponent(s.sid)}">
         <span>${s.bet && s.bet.viral ? "📣" : "🔥"}</span><span class="t">${esc(s.short_title || s.title)}</span>
         <span class="mono">YES <b style="color:var(--red)">${Math.round(s.price)}%</b> · ${dur(s.closes_at - now)}</span></a>`).join("")}</div>`
-      : `<div class="card-meta"><span>No open bet on its stories right now</span></div>`}
+      : (n.bets || []).length ? "" : `<div class="card-meta"><span>No open bet right now</span></div>`}
     <a href="/n/${n.id}" style="font-size:12px">Open the narrative ›</a>
   </div>`;
 }
@@ -735,7 +738,7 @@ async function board() {
   const groups = [...new Set(d.stories.filter(s => s.status === "LISTED").map(keyOf))];
   if (BOARD_ARENA !== "all" && !groups.includes(BOARD_ARENA)) BOARD_ARENA = "all";
   const bySid = Object.fromEntries(d.stories.filter(s => s.status === "LISTED").map(s => [s.sid, s]));
-  const shownNarr = NB.narratives.filter(n => (n.listed_sids || []).some(sid => bySid[sid]));
+  const shownNarr = NB.narratives.filter(n => (n.listed_sids || []).some(sid => bySid[sid]) || (n.bets || []).length);
   const inNarr = new Set(shownNarr.flatMap(n => n.listed_sids));
   const card = s => {
     const isOpen = s.status === "LISTED";

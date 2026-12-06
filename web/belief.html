@@ -237,6 +237,7 @@ async function load() {
       <h1>${esc(n.headline || n.name)}</h1>
       ${n.new ? `<div class="claim"><b>What's new:</b> ${esc(n.new)}</div>` : ""}
       ${n.quote && n.quote.text ? `<div class="quote">“${esc(n.quote.text)}”<span>— ${n.quote.url ? `<a href="${esc(n.quote.url)}" target="_blank" rel="noopener">@${esc(n.quote.handle || "someone")}</a>` : "@" + esc(n.quote.handle || "someone")} on Bluesky</span></div>` : ""}
+      ${(n.places || 0) < 2 ? `<div class="muted" style="font-size:13px;border-left:3px solid var(--amber);padding-left:8px">So far this has shown up at one brand only. It becomes a narrative on the board when the same complaint hits a second one.</div>` : ""}
       <div class="muted" style="font-size:12px">The belief behind it: ${esc(n.claim)}${n.action ? ` · what it tells people to do: ${esc(n.action)}` : ""}</div>
       <div class="muted" style="font-size:12px">First seen ${day(n.first_ts)} · last story ${day(n.last_ts)}</div>
     </section>

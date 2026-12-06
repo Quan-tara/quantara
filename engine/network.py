@@ -19,10 +19,10 @@ listing or bets.
 
 3. Constellation (industry view, /network)
    Narrative economics: big shifts come from clusters of overlapping stories that reinforce each other.
-   Nodes: the big themes, the brands, the stories; links: story → theme, story → brand, and brand ↔ brand
-   when one headline names both. Hourly frames from the theme history (ThemeTick) let the page play the
-   last days back: themes swell, stories appear and fade, brands get pulled in. "Spillover" = a brand that
-   joins a theme where another brand is already in trouble.
+   Nodes: the narratives (beliefs read by meaning, engine/beliefs), the brands, the stories; links: story → narrative,
+   story → brand, brand ↔ brand when one headline names both, narrative ↔ narrative when close in meaning. Frames every
+   FRAME_H hours rebuilt from the stories' own times let the page play the last days back: narratives swell, stories
+   appear and fade, brands get pulled in. "Spillover" = a brand that joins a narrative another brand is already in.
 """
 import json
 import re
@@ -189,43 +189,57 @@ def story_graph(session, sid, snap):
             "nodes": nodes, "links": links, "t0": min(ts) if ts else None, "t1": max(ts) if ts else None}
 
 
+FRAME_H = 3                 # one frame every 3 hours
+STRENGTH_D = 7              # a narrative's strength in a frame: the weight of its stories of the 7 days before
+SHOWN_D = 3                 # a story is lit for 3 days after it was read
+
+
 def constellation(session, days=7, now=None):
-    """Hourly frames of the theme world for the /network page (cached 10 min)."""
-    from db.models import ThemeTick
-    from engine.narratives import LABELS
-    from engine.everyday import brand_in
+    """Frames of the narrative world for the /network page (cached 10 min). Kind "theme" = a narrative (the page's
+    anchor nodes), keyed by its id."""
+    from engine import beliefs as B
     now = now or time.time()
     key = ("const", days)
     hit = _CACHE.get(key)
     if hit and now - hit[0] < 600:
         return hit[1]
-    rows = (session.query(ThemeTick.ts, ThemeTick.theme, ThemeTick.strength, ThemeTick.top)
-            .filter(ThemeTick.ts >= now - days * 86400).order_by(ThemeTick.ts).all())
-    frames, cur, stories, brands, themes_seen = [], None, {}, {}, set()
-    for ts, theme, strength, top in rows:
-        if cur is None or ts - cur["ts"] > 600:          # one reading writes all themes within seconds
-            cur = {"ts": ts, "themes": {}, "stories": {}}
-            frames.append(cur)
-        cur["themes"][theme] = strength or 0.0
-        if strength:
-            themes_seen.add(theme)
-        for item in json.loads(top or "[]"):
-            title, sid, w = item[0], item[1], item[2]
-            b = (item[3] if len(item) > 3 else "") or brand_in([title or ""]) or ""
-            if not sid:
-                continue
-            st = stories.setdefault(sid, {"id": "s:" + sid, "sid": sid, "title": title, "brand": b, "themes": [],
-                                          "first": ts, "last": ts, "peak": 0.0})
-            if theme not in st["themes"]:
-                st["themes"].append(theme)
-            st["last"], st["peak"] = max(st["last"], ts), max(st["peak"], w or 0)
-            cur["stories"][sid] = max(cur["stories"].get(sid, 0), w or 0)
-            if b:
-                bk = b.lower().replace("’", "'")
-                br = brands.setdefault(bk, {"id": "b:" + bk, "label": b, "first": ts, "stories": set()})
-                br["stories"].add(sid)
-    # brand ↔ brand: one headline naming both (boycott lists, "Dollar Tree and Dollar General…")
-    from engine.everyday import FOOD_BRANDS
+    since = now - days * 86400
+    rows = (session.query(B.BeliefLink.sid, B.BeliefLink.belief_id, B.BeliefLink.ts, B.BeliefLink.title, B.BeliefLink.brand,
+                          B.BeliefLink.weight)
+            .filter(B.BeliefLink.belief_id.isnot(None), B.BeliefLink.ts >= since - STRENGTH_D * 86400).all())
+    res, links_ = {}, []
+    for sid, bid, ts, title, brand, w in rows:
+        if bid not in res:
+            rb = B._resolve(session, bid)
+            res[bid] = rb if rb is not None and rb.retired is None else None
+        if res[bid] is not None:
+            links_.append((sid, res[bid].id, ts, title or "", (brand or "").replace("’", "'"), max(0.5, w or 1.0)))
+    narr = {b.id: b for b in res.values() if b is not None}
+    stories, brands = {}, {}
+    for sid, bid, ts, title, brand, w in links_:
+        if ts < since:
+            continue
+        stories[sid] = {"id": "s:" + sid, "sid": sid, "title": title, "brand": brand, "themes": [str(bid)], "first": ts,
+                        "last": ts + SHOWN_D * 86400, "peak": w}
+        if brand:
+            bk = B.bkey(brand)
+            br = brands.setdefault(bk, {"id": "b:" + bk, "label": brand, "first": ts, "stories": set()})
+            br["first"] = min(br["first"], ts)
+            br["stories"].add(sid)
+    frames = []
+    step = FRAME_H * 3600
+    t = since - since % step + step
+    while t <= now + step - 1:
+        tt = min(t, now)
+        f = {"ts": tt, "themes": {}, "stories": {}}
+        for sid, bid, ts, title, brand, w in links_:
+            if tt - STRENGTH_D * 86400 < ts <= tt:
+                f["themes"][str(bid)] = round(f["themes"].get(str(bid), 0.0) + w, 2)
+                if sid in stories and tt - SHOWN_D * 86400 < ts:
+                    f["stories"][sid] = w
+        frames.append(f)
+        t += step
+    shown = {k for f in frames for k, v in f["themes"].items() if v}
     co = {}
     for st in stories.values():
         low = (st["title"] or "").lower().replace("’", "'")
@@ -233,47 +247,34 @@ def constellation(session, days=7, now=None):
         for i in range(len(named)):
             for j in range(i + 1, len(named)):
                 co[(named[i], named[j])] = co.get((named[i], named[j]), 0) + 1
-    nodes = [{"id": "t:" + k, "kind": "theme", "label": LABELS.get(k, k)} for k in sorted(themes_seen)]
+    nodes = [{"id": "t:" + k, "kind": "theme", "label": narr[int(k)].name, "family": narr[int(k)].family or "other",
+              "nid": int(k)} for k in sorted(shown, key=int)]
     nodes += [{"id": b["id"], "kind": "brand", "label": b["label"], "first": b["first"], "stories": len(b["stories"])}
               for b in brands.values()]
     nodes += [{"id": s["id"], "kind": "story", "sid": s["sid"], "label": s["title"], "brand": s["brand"],
                "first": s["first"], "last": s["last"], "peak": round(s["peak"], 1)} for s in stories.values()]
     links = []
     for s in stories.values():
-        for t in s["themes"]:
-            if t in themes_seen:
-                links.append({"source": s["id"], "target": "t:" + t, "kind": "theme"})
+        for k in s["themes"]:
+            if k in shown:
+                links.append({"source": s["id"], "target": "t:" + k, "kind": "theme"})
         if s["brand"]:
-            links.append({"source": s["id"], "target": "b:" + s["brand"].lower().replace("’", "'"), "kind": "brand"})
+            links.append({"source": s["id"], "target": "b:" + B.bkey(s["brand"]), "kind": "brand"})
     for (a, b), n in co.items():
         links.append({"source": "b:" + a, "target": "b:" + b, "kind": "co", "n": n})
-    try:                                                  # narratives (beliefs) the stories carry — Shiller, phase A
-        from engine.beliefs import links_for, enabled
-        bl = links_for(session, list(stories)) if enabled() else {}
-    except Exception:
-        bl = {}
-    seen_b = {}
-    for sid, (bid, name, fam) in bl.items():
-        if bid not in seen_b:
-            seen_b[bid] = {"id": f"n:{bid}", "kind": "belief", "label": name, "family": fam, "stories": 0}
-        seen_b[bid]["stories"] += 1
-        links.append({"source": "s:" + sid, "target": f"n:{bid}", "kind": "belief"})
-    nodes += list(seen_b.values())
-    try:                                                  # constellations (6 Dec 2026): narratives close in meaning
-        from engine.beliefs import constellation as _const
-        for l in _const(session, days=days)["links"]:
-            if l["kind"] == "meaning" and l["a"] in seen_b and l["b"] in seen_b:
-                links.append({"source": f"n:{l['a']}", "target": f"n:{l['b']}", "kind": "related", "value": l["value"]})
+    try:                                                  # constellations: narratives close in meaning
+        for l in B.constellation(session, days=max(days, 7))["links"]:
+            if l["kind"] == "meaning" and str(l["a"]) in shown and str(l["b"]) in shown:
+                links.append({"source": f"t:{l['a']}", "target": f"t:{l['b']}", "kind": "related", "value": l["value"]})
     except Exception:
         pass
-    out = {"days": days, "frames": [{"ts": f["ts"], "themes": f["themes"], "stories": f["stories"]} for f in frames],
-           "nodes": nodes, "links": links, "spillover": spillover(frames, stories)}
+    out = {"days": days, "frames": frames, "nodes": nodes, "links": links, "spillover": spillover(frames, stories)}
     _CACHE[key] = (now, out)
     return out
 
 
 def spillover(frames, stories):
-    """Brands that joined a theme while another brand was already in it: [{theme, brand, after, at}]."""
+    """Brands that joined a narrative while another brand was already in it: [{theme (narrative id), brand, after, at}]."""
     out, inside = [], {}
     for f in frames:
         for sid in f["stories"]:

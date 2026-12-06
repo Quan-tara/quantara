@@ -271,19 +271,33 @@ THEME_ONLY_GATES = ("no US brand or US place named", "a single local business, n
 THEME_ONLY_WEIGHT = 0.5
 
 
-def theme_only_rows(rows):
-    from engine.everyday import STAKE_RX
-    out = []
+def theme_only_rows(rows, session=None):
+    """US stories with real stakes but no national brand (a tipping debate, one restaurant's fee): they can carry a
+    narrative too. "Real stakes" = the news classifier reads them as food & drink trouble (by meaning); the old word
+    list only until that classifier is trained."""
+    cand = []
     for r in rows:
         if (r.get("weighted") or 0) > 0 or r.get("gate") not in THEME_ONLY_GATES:
             continue
         t = r.get("title") or ""
         if "US" not in (r.get("regions") or []) or FOREIGN_RX.search(t) or NON_ASCII_RX.search(t):
             continue
-        if not any(rx.search(t) for rx in STAKE_RX.values()):
-            continue
-        out.append({**r, "weighted": round(THEME_ONLY_WEIGHT * (r.get("score") or 0), 1), "theme_only": True})
-    return out
+        cand.append(r)
+    if not cand:
+        return []
+    keep = None
+    try:
+        from engine import stream as ST, stream_model as SM
+        m = SM.current(session, "news")
+        if m is not None and m.trouble is not None:
+            sc = m.score(ST.encode([r["title"] for r in cand]))
+            keep = [r for r, f, tr in zip(cand, sc["food"], sc["trouble"]) if f >= m.threshold and tr >= 0.5]
+    except Exception as e:
+        print(f"⚠️ no-brand stories (meaning): {e}")
+    if keep is None:
+        from engine.everyday import STAKE_RX
+        keep = [r for r in cand if any(rx.search(r.get("title") or "") for rx in STAKE_RX.values())]
+    return [{**r, "weighted": round(THEME_ONLY_WEIGHT * (r.get("score") or 0), 1), "theme_only": True} for r in keep]
 
 
 def compute_reputation():
@@ -333,26 +347,18 @@ def compute_reputation():
             reality.collect_in_background()          # pageviews + share prices, once a day
         except Exception as e:
             print(f"⚠️ reality check error: {e}")
-        try:
-            from engine.narratives import record as _narr
-            # + the safety half's stories (recalls, outbreaks), so "Food safety scares" shows what pushes the index
-            from engine.narrative_index import _load_story_index
+        try:                                         # the beliefs the counting stories carry (engine/beliefs)
+            from engine.beliefs import record as _beliefs
+            # + the safety half's stories (recalls, outbreaks) and US no-brand stories with real stakes
             food = us_food_stories(sorted(_food_index(session),
                                           key=lambda x: -(x.get("score") or 0))[:SAFETY_TOP_N])
             safety_rows = [{"sid": f.get("sid"), "title": f.get("title"), "weighted": round(f.get("score") or 0, 1),
                             "company": f.get("company")} for f in food if (f.get("score") or 0) > 0]
             rows_ = getattr(_social, "last_rows", [])
-            _narr(session, rows_ + theme_only_rows(rows_) + safety_rows)   # big narratives (test, recorded only)
+            _beliefs(session, rows_ + theme_only_rows(rows_, session) + safety_rows)
         except Exception as e:
             session.rollback()
-            print(f"⚠️ narratives error: {e}")
-        else:
-            try:                                     # 29 Nov 2026: the beliefs those stories carry (engine/beliefs, phase A)
-                from engine.beliefs import record as _beliefs
-                _beliefs(session, rows_ + theme_only_rows(rows_) + safety_rows)
-            except Exception as e:
-                session.rollback()
-                print(f"⚠️ beliefs error: {e}")
+            print(f"⚠️ beliefs error: {e}")
         try:
             from engine.attention import record_rows
             record_rows(session, getattr(_social, "last_rows", []))   # ridicule + new brands (test, recorded only)

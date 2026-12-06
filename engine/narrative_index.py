@@ -633,10 +633,27 @@ def outlet_weight(source):
     return 1.0
 
 
+def _company(brand):
+    """One key per company: however the brand is written, and a product brand with its owner (same listed share:
+    Uncrustables and Smucker's → SJM)."""
+    k = (brand or "").lower().replace("’", "'").replace("‘", "'").strip()
+    if not k:
+        return ""
+    try:
+        from engine.reality import brand_key, BRANDS
+        rk = brand_key(k)
+        if rk:
+            return "$" + BRANDS[rk][1] if BRANDS[rk][1] else rk
+    except Exception:
+        pass
+    return k
+
+
 def _brand_clash(a, b):
-    """Both name a brand and the brands differ → never the same story."""
-    ba, bb = (a.get("brand") or "").lower(), (b.get("brand") or "").lower()
-    return bool(ba and bb and ba != bb)
+    """Both name a brand and they are different companies → never the same story. (Two brands of one company can be one
+    story; the matching rule decides.)"""
+    ca, cb = _company(a.get("brand")), _company(b.get("brand"))
+    return bool(ca and cb and ca != cb)
 
 
 def group_stories(articles, same=None):

@@ -42,7 +42,9 @@ BATCH = 20
 DAILY_CALLS = 40
 MAX_CALLS_PER_RUN = 3
 LIVE_DAYS = 30
-PROMPT_V = 3          # 3 = extracted + assigned by meaning (6 Dec 2026)
+PROMPT_V = 4          # 3 = extracted + assigned by meaning (6 Dec 2026); 4 = + stance: spreads or corrects the belief
+REREAD_DAYS = 45      # stories read with prompt 3 in this window are read once more for their stance (corrections leave the narrative)
+REREAD_KEEP = 10      # …only while at least this many of the day's AI calls are left for new stories
 RESET_BELOW = 2       # links read with a prompt older than this are read again (once); v2 AI-matched links are kept
 JOIN = 0.80           # default similarity to join a narrative, until engine/audit has calibrated one
 MERGE_GAP = 0.06      # two narratives merge at join threshold + this
@@ -116,25 +118,9 @@ For each headline:
   name: 2-4 words naming that belief; action: what it tells people to do (max 8 words);
   family: one of prices, shrinkflation, safety, boycott, workers, change, health, service, other;
   variant: the new twist this headline adds (max 10 words), or "".
-Answer JSON only: {{"items": [{{"id": 1, "carries": true, "belief": "", "name": "", "action": "", "family": "", "variant": ""}}, {{"id": 2, "carries": false}}]}}"""
-
-
-BACKFILL_DAYS = 14
-
-
-def _backfill_rows(session, now):
-    """First run only: the stories behind the themes in the last BACKFILL_DAYS (ThemeTick top lists), each with the
-    time it was first seen — so narratives start with two weeks of history instead of empty."""
-    from db.models import ThemeTick
-    out = {}
-    for ts, top in (session.query(ThemeTick.ts, ThemeTick.top).filter(ThemeTick.ts >= now - BACKFILL_DAYS * 86400)
-                    .order_by(ThemeTick.ts).all()):
-        for item in json.loads(top or "[]"):
-            title, sid, w = item[0], item[1], item[2]
-            if sid and title and sid not in out:
-                out[sid] = {"sid": sid, "title": title, "weighted": w or 0.1, "company": (item[3] if len(item) > 3 else "") or None,
-                            "ts": ts}
-    return list(out.values())
+  stance: "spreads" if the headline tells or supports the belief; "corrects" if it debunks, fact-checks, disproves or denies it
+          (then belief is the claim being corrected, written as its believers retell it — NOT "people spread false claims").
+Answer JSON only: {{"items": [{{"id": 1, "carries": true, "belief": "", "name": "", "action": "", "family": "", "variant": "", "stance": "spreads"}}, {{"id": 2, "carries": false}}]}}"""
 
 
 def _reset_if_old(session):
@@ -167,11 +153,6 @@ def record(session, rows, now=None, ask=None):
         rows = rows + _listed_rows(session)
     except Exception as e:
         print(f"⚠️ beliefs listed: {e}")
-    if not session.query(BeliefLink.id).first():
-        try:
-            rows = rows + _backfill_rows(session, now)           # first run: two weeks of history
-        except Exception as e:
-            print(f"⚠️ beliefs backfill: {e}")
     if not rows:
         return 0
     uniq = {}
@@ -193,6 +174,11 @@ def record(session, rows, now=None, ask=None):
         except Exception as e:
             session.rollback()
             print(f"⚠️ narrative matching: {e}")
+        try:
+            reread(session, now, ask)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ narrative re-read: {e}")
         try:
             tick(session, now, ask)
         except Exception as e:
@@ -225,15 +211,10 @@ def record(session, rows, now=None, ask=None):
             x = items.get(i + 1)
             if not isinstance(x, dict):
                 continue
-            belief = str(x.get("belief") or "").strip()[:240] if x.get("carries") else ""
-            ext = None
-            if belief:
-                fam = str(x.get("family") or "").strip().lower()
-                ext = json.dumps({"belief": belief, "name": str(x.get("name") or "").strip()[:60] or belief[:40],
-                                  "action": str(x.get("action") or "").strip()[:140] or None,
-                                  "family": fam if fam in FAMILIES else "other"})
+            ext = _extract_of(x, FAMILIES)
+            belief = json.loads(ext)["belief"] if ext else ""
             session.add(BeliefLink(sid=str(r["sid"])[:16], belief_id=None, ts=float(r.get("ts") or now),
-                                   brand=(r.get("company") or "")[:80] or None, title=r["title"][:240],
+                                   brand=(r.get("company") or "").replace("’", "'")[:80] or None, title=r["title"][:240],
                                    weight=round(float(r.get("weighted") or 0), 2),
                                    variant=(str(x.get("variant") or "").strip()[:140] or None) if belief else None,
                                    v=PROMPT_V, extract=ext, assigned=None if ext else 1))
@@ -250,11 +231,129 @@ def record(session, rows, now=None, ask=None):
         session.rollback()
         print(f"⚠️ narrative matching: {e}")
     try:
+        reread(session, now, ask)
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ narrative re-read: {e}")
+    try:
         tick(session, now, ask)
     except Exception as e:
         session.rollback()
         print(f"⚠️ narrative epidemic: {e}")
     return done
+
+
+def _extract_of(x, families):
+    """The AI's item → the stored extract (JSON) or None when the headline carries no belief."""
+    belief = str(x.get("belief") or "").strip()[:240] if x.get("carries") else ""
+    if not belief:
+        return None
+    fam = str(x.get("family") or "").strip().lower()
+    return json.dumps({"belief": belief, "name": str(x.get("name") or "").strip()[:60] or belief[:40],
+                       "action": str(x.get("action") or "").strip()[:140] or None,
+                       "family": fam if fam in families else "other",
+                       "stance": "corrects" if str(x.get("stance") or "").lower().startswith("correct") else "spreads"})
+
+
+def _corrects(link):
+    try:
+        return bool(link.extract) and json.loads(link.extract).get("stance") == "corrects"
+    except Exception:
+        return False
+
+
+def reread(session, now=None, ask=None):
+    """Stories read before the stance question (prompt 3) are read once more, newest first, one batch per run while the
+    day's budget allows: a story that CORRECTS a belief leaves the narrative and is recorded as a correction against it
+    (engine/impact, Shiller #5). Others keep their reading. → how many were read again."""
+    now = now or time.time()
+    if _budget(now) < REREAD_KEEP:
+        return 0
+    batch = (session.query(BeliefLink).filter(BeliefLink.v == 3, BeliefLink.extract.isnot(None),
+                                              BeliefLink.ts >= now - REREAD_DAYS * 86400)
+             .order_by(BeliefLink.ts.desc()).limit(BATCH).all())
+    if not batch:
+        return 0
+    if ask is None:
+        from engine.narratives import ask_json as ask
+    from engine.storydna import FAMILIES
+    _calls["n"] += 1
+    try:
+        res = ask(_PROMPT.format(heads="\n".join(f'{i + 1}. [{l.brand or "?"}] {(l.title or "")[:200]}' for i, l in enumerate(batch))),
+                  max_tokens=150 + 100 * len(batch))
+    except Exception:
+        res = None
+    items = {}
+    for x in (res or {}).get("items") or []:
+        try:
+            items[int(x.get("id"))] = x
+        except Exception:
+            continue
+    if not items:
+        return 0
+    moved = 0
+    for i, l in enumerate(batch):
+        x = items.get(i + 1)
+        if not isinstance(x, dict):
+            continue
+        l.v = PROMPT_V
+        ext = _extract_of(x, FAMILIES)
+        if ext and json.loads(ext)["stance"] == "corrects":
+            l.extract, l.belief_id, l.assigned, l.sim = ext, None, None, None    # placed again by assign(), as a correction
+            moved += 1
+    session.commit()
+    if moved:
+        print(f"💭 narratives: {moved} stor{'y' if moved == 1 else 'ies'} turned out to correct a belief, not spread it")
+        try:
+            from engine.belief_space import regroup
+            assign(session, now)
+            regroup(session, now, force=True)            # narratives left empty retire (their bets are refunded)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ narratives regroup after re-read: {e}")
+    return len(batch)
+
+
+def place_corrections(session, now=None, links=None):
+    """Corrections (stance "corrects") are not members of a narrative: each is placed against the nearest narrative by
+    meaning (within the join line) and recorded there as a correction (engine/impact.ResponseEvent)."""
+    from engine import belief_space as BS
+    from engine.embed import embed
+    from engine.impact import ResponseEvent
+    now = now or time.time()
+    if links is None:
+        links = [l for l in session.query(BeliefLink).filter(BeliefLink.extract.isnot(None), BeliefLink.belief_id.is_(None),
+                                                             BeliefLink.ts >= now - LIVE_DAYS * 86400).all() if _corrects(l)]
+    if not links:
+        return 0
+    j, _, _ = BS.line(session)
+    m = BS.mu(session)
+    live = [(b, _vec(b)) for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None),
+                                                               Belief.centroid.isnot(None)).all()]
+    sents = {l.id: json.loads(l.extract)["belief"] for l in links}
+    vec = embed(session, list(set(sents.values())))
+    n = 0
+    for l in links:
+        v = vec.get(sents[l.id])
+        if v is None:
+            continue                                   # not embedded yet: next run
+        v = BS.centre(v, m)
+        best, sim = None, -1.0
+        for b, c in live:
+            x = BS.sim(v, c)
+            if x > sim:
+                best, sim = b, x
+        target = best.id if best is not None and sim >= j else None
+        l.belief_id, l.assigned, l.sim = None, 1, round(sim, 4) if best is not None else None
+        ev = session.get(ResponseEvent, l.sid)
+        if ev is None:
+            session.add(ResponseEvent(sid=l.sid, belief_id=target, brand=l.brand, kind="correction", strategy=None,
+                                      title=(l.title or "")[:240], ts=l.ts))
+        elif ev.belief_id != target:
+            ev.belief_id, ev.before7, ev.after7 = target, None, None     # measured again against the right narrative
+        n += 1
+    session.flush()
+    return n
 
 
 # ───────────────────────── matching by meaning (6 Dec 2026) ─────────────────────────
@@ -305,8 +404,13 @@ def assign(session, now=None):
         session.rollback()
         print(f"⚠️ narrative regroup: {e}")
     waiting = session.query(BeliefLink).filter(BeliefLink.assigned.is_(None), BeliefLink.extract.isnot(None)).order_by(BeliefLink.ts).limit(200).all()
+    corr = [l for l in waiting if _corrects(l)]
+    if corr:
+        place_corrections(session, now, corr)
+        waiting = [l for l in waiting if l.assigned is None]
     if not waiting:
-        return 0
+        session.commit()
+        return len(corr)
     join, _ = thresholds(session)
     m_ = BS.mu(session)
     live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - LIVE_DAYS * 86400).all()
@@ -439,6 +543,18 @@ def _dedupe(links):
     return sorted(first.values(), key=lambda l: -l.ts)
 
 
+def bkey(name):
+    """One key per brand however it is written: "McDonald’s", "McDonald's", "mcdonalds" → "mcdonald's"."""
+    k = (name or "").lower().replace("’", "'").replace("‘", "'").strip()
+    if not k:
+        return ""
+    try:
+        from engine.reality import brand_key
+        return brand_key(k) or k
+    except Exception:
+        return k
+
+
 def _summary(session, b, now, links=None):
     ids = _ids_into(session, b.id)
     links = links if links is not None else session.query(BeliefLink.sid, BeliefLink.ts, BeliefLink.brand, BeliefLink.title,
@@ -451,11 +567,18 @@ def _summary(session, b, now, links=None):
         from engine.everyday import brand_in
     except Exception:
         brand_in = lambda ts: None
-    brands = []
+    order, spell = [], {}
     for l in links:
-        bn = l.brand or brand_in([l.title or ""])         # older readings stored no brand
-        if bn and bn.lower() not in [x.lower() for x in brands]:
-            brands.append(bn)
+        bn = (l.brand or brand_in([l.title or ""]) or "").replace("’", "'").strip()   # older readings stored no brand
+        if not bn:
+            continue
+        k = bkey(bn)
+        if k not in spell:
+            order.append(k)
+            spell[k] = {}
+        spell[k][bn] = spell[k].get(bn, 0) + 1
+    # each brand once, written the way it is written most (a properly capitalised spelling wins over a lower-case one)
+    brands = [_display(max(spell[k], key=lambda w: (w != w.lower(), spell[k][w]))) for k in order]
     days = [0] * 14
     for l in links:
         k = int((now - l.ts) // 86400)
@@ -467,7 +590,7 @@ def _summary(session, b, now, links=None):
             "stories": len(links), "brands": brands[:20], "brand_count": len(brands),
             "last_3d": d3, "prev_3d": p3, "trend": "new" if b.first_ts >= now - 3 * 86400 else
             ("growing" if d3 > p3 * 1.3 and d3 >= 2 else "fading" if d3 < p3 * 0.7 else "steady"),
-            "per_day_14d": days, "epidemic": epidemic(days), "life": _life(session, ids), "emotion": _emotion(session, ids),
+            "per_day_14d": days, "epidemic": epidemic(days, (now - b.first_ts) / 86400), "life": _life(session, ids), "emotion": _emotion(session, ids),
             "celebrity": _celeb(session, ids), "exposed": (latest_tick(session, b.id) or {}).get("exposed", []),
             "variants": [{"text": l.variant, "brand": l.brand, "ts": l.ts} for l in links if l.variant][:8],
             "carriers": [{"sid": l.sid, "title": l.title, "brand": l.brand, "ts": l.ts} for l in links[:12]]}
@@ -533,7 +656,7 @@ def board_live(session, now=None, days=14, max_n=12):
         ep = x["epidemic"]
         out.append({k: x[k] for k in ("id", "name", "claim", "action", "family_label", "stories", "last_3d", "prev_3d",
                                       "trend", "brands", "brand_count", "exposed", "per_day_14d")}
-                   | {"phase": ep.get("phase"), "r": ep.get("r"), "doubling_days": ep.get("doubling_days"),
+                   | {"phase": ep.get("phase"), "r": ep.get("r"), "reliable": ep.get("reliable"), "doubling_days": ep.get("doubling_days"),
                       "half_life_days": ep.get("half_life_days"), "listed_sids": by_b.get(b.id, []),
                       "emotion": (x.get("emotion") or {}).get("now") if isinstance(x.get("emotion"), dict) else None,
                       "latest": x["carriers"][:3]})
@@ -653,15 +776,13 @@ def detach(session, sid):
 
 # ═════════════════════════ PHASE B (29 Nov 2026): the narrative epidemic — RECORDED ONLY ═════════════════════════
 # Shiller's epidemic on the narrative, not on one story: how fast it is caught (growth, R), how fast it is forgotten
-# (half-life), whether it jumps to new brands, and which brands are EXPOSED (in the same theme, not hit yet).
+# (half-life), whether it jumps to new brands, and which brands are EXPOSED (brands that similar beliefs reached before, not hit yet).
 # Every TICK_EVERY_S a snapshot per live narrative is stored, so after 5 Dec we can test whether "exposed" really
 # predicted the next brand (report()). Nothing here changes listing, bets, prices or the index.
 import math
 
 TICK_EVERY_S = 6 * 3600
 EXPOSED_N = 6
-FAMILY_THEME = {"prices": "greedflation", "shrinkflation": "greedflation", "safety": "safety", "boycott": "culture",
-                "workers": "workers", "health": "ingredients", "service": "fees"}
 
 
 class BeliefTick(Base):
@@ -676,25 +797,35 @@ class BeliefTick(Base):
     new_brands  = Column(Integer, nullable=True)          # brands reached for the first time in the last 7 days
     r           = Column(Float, nullable=True)
     growth      = Column(Float, nullable=True)            # per day, from a log-linear fit of the last 7 days
-    exposed     = Column(String(600), nullable=True)      # JSON list: brands in the same theme, not hit yet
+    exposed     = Column(String(600), nullable=True)      # JSON list: brands similar beliefs reached before, not hit yet
 
 
-def epidemic(per_day):
-    """per_day: carriers per day, oldest first (14 values). Growth per day from a log-linear fit over the last 7 days,
-    doubling time or half-life in days, R = last 3 days / the 3 days before, the peak day."""
+EPI_MIN_AGE_D = 6        # R compares the last 3 days with the 3 before: a narrative younger than 6 days has no "before"
+EPI_MIN_STORIES = 4      # …and 1–3 stories in those 6 days are noise
+EPI_SHRINK = 6           # growth from few stories is pulled towards 0: × n / (n + EPI_SHRINK), n = stories in the last 7 days
+
+
+def epidemic(per_day, age_days=None):
+    """per_day: carriers per day, oldest first (14 values); age_days: how long the narrative has existed.
+    Growth per day from a log-linear fit over the last 7 days (pulled towards 0 when the stories are few), doubling time
+    or half-life, R = last 3 days / the 3 days before, the peak day. reliable=False (no R, no growth, phase "new")
+    until the narrative is EPI_MIN_AGE_D days old with EPI_MIN_STORIES stories in the last 6 days."""
     last7 = per_day[-7:]
+    d3, p3 = sum(per_day[-3:]), sum(per_day[-6:-3])
+    peak_i = max(range(len(per_day)), key=lambda i: per_day[i]) if any(per_day) else None
+    out = {"peak_days_ago": (len(per_day) - 1 - peak_i) if peak_i is not None else None}
+    if (age_days is not None and age_days < EPI_MIN_AGE_D) or d3 + p3 < EPI_MIN_STORIES:
+        return out | {"reliable": False, "growth_per_day": 0.0, "r": None, "phase": "new" if d3 else "dormant"}
     xs, ys = list(range(len(last7))), [math.log(v + 0.5) for v in last7]
     n = len(xs)
     mx, my = sum(xs) / n, sum(ys) / n
     var = sum((x - mx) ** 2 for x in xs)
     slope = sum((x - mx) * (y - my) for x, y in zip(xs, ys)) / var if var else 0.0
+    n7 = sum(last7)
+    slope *= n7 / (n7 + EPI_SHRINK)
     growth = round(math.exp(slope) - 1, 3)                 # +0.25 = 25% more carriers per day
-    d3, p3 = sum(per_day[-3:]), sum(per_day[-6:-3])
-    r = round((d3 + 0.5) / (p3 + 0.5), 2)
-    peak_i = max(range(len(per_day)), key=lambda i: per_day[i]) if any(per_day) else None
-    out = {"growth_per_day": growth, "r": r, "phase": "spreading" if growth > 0.05 and d3 >= 2 else
-           "fading" if growth < -0.05 else "steady" if d3 else "dormant",
-           "peak_days_ago": (len(per_day) - 1 - peak_i) if peak_i is not None else None}
+    out |= {"reliable": True, "growth_per_day": growth, "r": round((d3 + 1) / (p3 + 1), 2),
+            "phase": "spreading" if growth > 0.05 and d3 >= 2 else "fading" if growth < -0.05 else "steady" if d3 else "dormant"}
     if slope > 0.01:
         out["doubling_days"] = round(math.log(2) / slope, 1)
     elif slope < -0.01:
@@ -702,57 +833,87 @@ def epidemic(per_day):
     return out
 
 
-def _theme_brands(session, now, days=14, per_day=4):
-    """{theme: {brand: stories}} from the theme history, sampled a few readings a day (keeps database reads small)."""
-    from db.models import ThemeTick
-    tss = sorted({t for (t,) in session.query(ThemeTick.ts).filter(ThemeTick.ts >= now - days * 86400).all()})
-    keep, last = [], None
-    for t in tss:
-        if last is None or t - last >= 86400 / per_day:
-            keep.append(t)
-            last = t
-    out = {}
-    if not keep:
-        return out
-    seen = set()
-    for i in range(0, len(keep), 50):
-        for ts, theme, top in session.query(ThemeTick.ts, ThemeTick.theme, ThemeTick.top).filter(ThemeTick.ts.in_(keep[i:i + 50])).all():
-            for item in json.loads(top or "[]"):
-                sid, b = item[1], (item[3] if len(item) > 3 else "") or ""
-                if sid and b and (theme, sid) not in seen:
-                    seen.add((theme, sid))
-                    out.setdefault(theme, {})
-                    out[theme][b] = out[theme].get(b, 0) + 1
-    return out
+EXPOSED_NEAR = 0.15       # "close in meaning": within this of the narrative line (the constellation's own distance)
 
 
-def exposed_brands(carriers, family, theme_brands):
-    """Brands in the narrative's theme that it has not reached yet, most-covered first."""
-    pool = theme_brands.get(FAMILY_THEME.get(family or "", ""), {})
-    have = {c.lower() for c in carriers}
-    return [b for b, _ in sorted(pool.items(), key=lambda x: (-x[1], x[0])) if b.lower() not in have][:EXPOSED_N]
+def _display(brand):
+    """How to write a brand: as seen, or — for a lower-case key from the history — its Wikipedia name."""
+    b = (brand or "").replace("’", "'").strip()
+    if b and b == b.lower():
+        try:
+            from engine.reality import BRANDS, brand_key
+            k = brand_key(b)
+            if k:
+                return re.sub(r"\s*\(.*\)$", "", BRANDS[k][0].replace("_", " "))
+        except Exception:
+            pass
+    return b
 
 
-BIG_US = ["Walmart", "Kroger", "Costco", "Target", "Aldi", "Albertsons", "Whole Foods", "Trader Joe's", "Publix", "Dollar General",
-          "Dollar Tree", "McDonald's", "Starbucks", "Taco Bell", "Chipotle", "Wendy's", "Burger King", "Domino's", "Subway",
-          "Chick-fil-A", "KFC", "PepsiCo", "Coca-Cola", "Kraft Heinz", "General Mills", "Kellogg's", "Nestlé", "Mondelez",
-          "Hershey", "Tyson", "DoorDash", "Instacart"]
+def exposed_by_meaning(session, b, carriers, now=None):
+    """Brands most exposed to a narrative = brands that have carried beliefs close to it in meaning before — in other live or
+    past narratives, and in the past trouble episodes since 2023 (engine/impact). Each such story counts its similarity.
+    → [(brand, score)] best first, carriers left out. No popularity, no fixed themes: only what similar beliefs reached."""
+    from engine import belief_space as BS
+    if not b.centroid:
+        return []
+    j, _, _ = BS.line(session)
+    near = j - EXPOSED_NEAR
+    c = _vec(b)
+    have = {bkey(x) for x in carriers}
+    score, shown = {}, {}
+
+    def add(brand, sim):
+        k = bkey(brand)
+        if k and k not in have:
+            score[k] = score.get(k, 0.0) + sim
+            if brand != brand.lower() or k not in shown:      # keep a properly written name when one is seen
+                shown[k] = _display(brand)
+    others = session.query(Belief).filter(Belief.id != b.id, Belief.merged_into.is_(None), Belief.centroid.isnot(None)).all()
+    close = {}
+    for o in others:
+        x = BS.sim(c, _vec(o))
+        if x >= near:
+            close[o.id] = x
+    if close:
+        for bid, br, title in (session.query(BeliefLink.belief_id, BeliefLink.brand, BeliefLink.title)
+                               .filter(BeliefLink.belief_id.in_(list(close))).all()):
+            if br:
+                add(br, close[bid])
+    try:
+        from engine.impact import _space_items
+        for v, r in _space_items(session):
+            x = BS.sim(v, c)
+            if x >= near:
+                add(r[4], x)
+    except Exception as e:
+        print(f"⚠️ exposed (history): {e}")
+    return [(shown[k], round(v, 3)) for k, v in sorted(score.items(), key=lambda kv: -kv[1])][:EXPOSED_N]
+
+
+BIG_US = sorted(["Walmart", "Kroger", "Costco", "Target", "Aldi", "Albertsons", "Whole Foods", "Trader Joe's", "Publix",
+                 "Dollar General", "Dollar Tree", "McDonald's", "Starbucks", "Taco Bell", "Chipotle", "Wendy's", "Burger King",
+                 "Domino's", "Subway", "Chick-fil-A", "KFC", "PepsiCo", "Coca-Cola", "Kraft Heinz", "General Mills", "Kellogg's",
+                 "Nestlé", "Mondelez", "Hershey", "Tyson", "DoorDash", "Instacart"])   # alphabetical: no "biggest first" cue
 
 _CONSOLIDATE = """These are the live economic narratives (beliefs people retell) we track in US food & drink:
 {items}
 
 For each narrative, which brands from this list are most exposed — the most likely next targets of the same belief — and are not
    carriers yet? Pick 0 to 4, only brands where the belief really fits their business (a grocery-price belief fits grocers, not burger chains).
+   Do not pick a brand just because it is big: pick it only if this belief specifically fits what it sells or how it operates.
    Brands: {brands}
 Answer JSON only: {{"exposed": {{"id": ["Brand", "Brand"]}}}}"""
 
 
-def consolidate(session, now, ask=None):
-    """One AI call per snapshot: name the exposed brands for each narrative (merging is done by meaning, merge_close).
-    Returns {belief id: [exposed brands]} or None (AI unavailable / over budget → the theme-based fallback is used)."""
+def consolidate(session, now, ask=None, only=None):
+    """One AI call per snapshot, for narratives whose meaning reached no brand before (`only`: their ids): name the exposed
+    brands. Returns {belief id: [exposed brands]} or None (AI unavailable / over budget → none named)."""
     if _budget(now) <= 0:
         return None
     live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - 30 * 86400).all()
+    if only is not None:
+        live = [b for b in live if b.id in only]
     if not live:
         return {}
     summ = {b.id: _summary(session, b, now) for b in live}
@@ -795,27 +956,38 @@ def tick(session, now=None, ask=None):
     last = session.query(func.max(BeliefTick.ts)).scalar()
     if last and now - last < TICK_EVERY_S - 300:
         return 0
-    try:
-        ai_exposed = consolidate(session, now, ask)
-    except Exception as e:
-        session.rollback()
-        print(f"⚠️ narratives consolidate: {e}")
-        ai_exposed = None
-    tb = _theme_brands(session, now) if ai_exposed is None else {}
+    live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - 14 * 86400).all()
+    summ = {b.id: _summary(session, b, now) for b in live}
+    by_meaning = {}
+    for b in live:
+        try:
+            by_meaning[b.id] = [x for x, _ in exposed_by_meaning(session, b, summ[b.id]["brands"], now)]
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ exposed by meaning: {e}")
+            by_meaning[b.id] = []
+    ai_exposed = None
+    lacking = {bid for bid, v in by_meaning.items() if not v}
+    if lacking:
+        try:
+            ai_exposed = consolidate(session, now, ask, only=lacking)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ narratives consolidate: {e}")
     n = 0
-    for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - 14 * 86400).all():
-        s = _summary(session, b, now)
-        ep = epidemic(s["per_day_14d"])
+    for b in live:
+        s = summ[b.id]
+        ep = s["epidemic"]
         ids = _ids_into(session, b.id)
         firsts = {}
         for br, ts in session.query(BeliefLink.brand, BeliefLink.ts).filter(BeliefLink.belief_id.in_(ids)).all():
             if br:
-                firsts[br.lower()] = min(firsts.get(br.lower(), ts), ts)
+                firsts[bkey(br)] = min(firsts.get(bkey(br), ts), ts)
+        exposed = by_meaning[b.id] or (ai_exposed or {}).get(b.id, [])
         session.add(BeliefTick(belief_id=b.id, ts=now, stories=s["stories"], stories_7d=sum(s["per_day_14d"][-7:]),
                                brands=json.dumps(s["brands"])[:600], r=ep["r"], growth=ep["growth_per_day"],
                                new_brands=sum(1 for t in firsts.values() if t >= now - 7 * 86400),
-                               exposed=json.dumps(ai_exposed.get(b.id, []) if ai_exposed is not None
-                                                  else exposed_brands(s["brands"], b.family, tb))[:600]))
+                               exposed=json.dumps(exposed)[:600]))
         n += 1
     if n:
         session.commit()

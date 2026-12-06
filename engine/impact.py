@@ -162,7 +162,8 @@ def read_history(session, now=None, ask=None):
             x = items.get(i + 1)
             if not isinstance(x, dict):
                 continue
-            bel = str(x.get("belief") or "").strip()[:240] if x.get("carries") else ""
+            corrects = str(x.get("stance") or "").lower().startswith("correct")
+            bel = str(x.get("belief") or "").strip()[:240] if x.get("carries") and not corrects else ""   # a debunk carries nothing
             fam = str(x.get("family") or "").strip().lower()
             session.add(HistBelief(episode_id=e.id, carries=1 if bel else 0, belief=bel or None,
                                    family=(fam if fam in FAMILIES else "other") if bel else None, ts=now))
@@ -581,13 +582,13 @@ def exposure(session, brand, now=None):
     """A brand's exposure: live narratives carrying it or aiming at it, with pressure, damage and audience overlap."""
     from engine import beliefs as B
     now = now or time.time()
-    key = brand.lower().replace("’", "'").strip()
+    key = B.bkey(brand)
     out = []
     for b in session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.retired.is_(None),
                                             B.Belief.last_ts >= now - 30 * DAY).all():
         p = pressure(session, b, now)
-        carriers = [x.lower().replace("’", "'") for x in p["brands"]]
-        exposed = [x.lower().replace("’", "'") for x in p["exposed"]]
+        carriers = [B.bkey(x) for x in p["brands"]]
+        exposed = [B.bkey(x) for x in p["exposed"]]
         if key not in carriers and key not in exposed:
             continue
         d = damage(session, b, now)

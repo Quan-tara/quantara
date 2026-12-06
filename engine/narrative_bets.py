@@ -137,25 +137,60 @@ def _history(session, kind):
     return sum(1 for (o,) in rows if o == "YES") / len(rows)
 
 
-def model_chance(session, kind, summary, n_exposed=1):
-    """Chance of YES from the narrative's recent pace, blended 50/50 with the history of the same kind of bet."""
+def model_chance(session, kind, summary, n_exposed=1, share=None, days=None, done=0, base=None):
+    """Chance of YES over the `days` left (default: a whole bet), from the narrative's recent pace and its growth (reliable
+    only for narratives old enough, engine/beliefs.epidemic), blended 50/50 with the history of the same kind of bet.
+    spread: `done` stories already counted towards beating `base`."""
+    days = DAYS if days is None else max(0.0, days)
     per = summary.get("per_day_14d") or [0] * 14
-    last7, prev7 = sum(per[-7:]), sum(per[:7])
+    last7 = sum(per[-7:])
     growth = (summary.get("epidemic") or {}).get("growth_per_day") or 0.0
-    trend = max(0.3, min(3.0, (1 + max(-0.5, min(0.5, growth))) ** 7))
+    g = max(-0.5, min(0.5, growth))
+    trend = max(0.3, min(3.0, (1 + g) ** (3.5 + days / 2)))     # from the middle of last week to the middle of what is left
     if kind == "spread":
-        m = _poisson_above(last7, max(0.2, last7 * trend))
+        need = (last7 if base is None else base) - done
+        m = 1.0 if need < 0 else _poisson_above(need, max(0.05, last7 / 7 * days * trend))
     elif kind == "cross":
-        m = 1 - math.exp(-max(0.1, (summary.get("crossings_14d") or 0) / 2.0) * min(trend, 2.0))
+        m = 1 - math.exp(-max(0.1, (summary.get("crossings_14d") or 0) / 14) * days * min(trend, 2.0))
     else:
-        # brands hit for the first time in the last 14 days → expected new brands next week
-        new_per_week = max(0.1, (summary.get("new_brands_14d") or 0) / 2.0) * min(trend, 2.0)
-        m = 1 - math.exp(-new_per_week)
-        if kind == "next":
-            m = m / max(1, n_exposed) * 0.8          # the new brand has to be this one
+        # brands hit for the first time in the last 14 days → expected new brands in the days left
+        m = 1 - math.exp(-max(0.1 / 7, (summary.get("new_brands_14d") or 0) / 14) * days * min(trend, 2.0))
+        if kind == "next":                       # the new brand has to be this one: its share of the exposure by meaning
+            m = m * (share if share is not None else 1 / max(1, n_exposed)) * 0.8
     h = _history(session, kind)
-    p = 0.5 * m + 0.5 * (h if h is not None else DEFAULT_YES[kind])
+    p = 0.5 * m + 0.5 * (h if h is not None else DEFAULT_YES[kind]) * (days / DAYS if kind != "spread" else 1)
     return max(0.03, min(0.9, p)), h is None
+
+
+def reprice(session, now=None):
+    """Keeps each open bet's model chance current: the days left, what has happened since it opened, and the narrative's
+    pace now. Positions are untouched; only the model's reference price moves."""
+    from engine.beliefs import exposed_by_meaning
+    now = now or time.time()
+    n = 0
+    for nb in session.query(NarrativeBet).filter(NarrativeBet.status == "OPEN").all():
+        links, b = _links(session, nb.belief_id, nb.opened_at, min(now, nb.closes_at))
+        if b is None or b.retired:
+            continue
+        x = _summary_plus(session, b, now)
+        left = (nb.closes_at - now) / 86400
+        share = None
+        if nb.kind == "next":
+            exp = list(dict.fromkeys([nb.brand] + list(x.get("exposed") or [])))
+            sc = {_norm(k): v for k, v in exposed_by_meaning(session, b, x["brands"], now)}
+            tot = sum(sc.get(_norm(e), 0.0) for e in exp)
+            share = sc.get(_norm(nb.brand), 0.0) / tot if tot > 0 else 1 / max(1, len(exp))
+        if nb.kind == "cross":
+            cx = _cross_state(session, b.id, now)
+            x["crossings_14d"] = (cx or {}).get("crossings_14d") or 0
+        ch, _ = model_chance(session, nb.kind, x, n_exposed=len(x.get("exposed") or []) or 1, share=share, days=left,
+                             done=len(links), base=nb.base)
+        if abs(ch - nb.chance) >= 0.005:
+            nb.chance = round(ch, 4)
+            n += 1
+    if n:
+        session.commit()
+    return n
 
 
 # ───────────────────────────── opening, checking, closing ─────────────────────────────
@@ -189,6 +224,16 @@ def open_bets(session, now=None):
         last7 = sum((x.get("per_day_14d") or [0] * 14)[-7:])
         exposed = [e for e in (n.get("exposed") or []) if _norm(e) not in x["all_brands"]][:NEXT_PER_NARRATIVE]
         plan = [("spread", None), ("newbrand", None)] + [("next", e) for e in exposed]
+        shares = {}
+        if exposed:
+            try:                                  # how exposed each brand is: similar beliefs reached it before (engine/beliefs)
+                from engine.beliefs import exposed_by_meaning
+                sc = {_norm(k): v for k, v in exposed_by_meaning(session, b, x["brands"], now)}
+                tot = sum(sc.get(_norm(e), 0.0) for e in exposed)
+                if tot > 0:
+                    shares = {_norm(e): sc.get(_norm(e), 0.0) / tot for e in exposed}
+            except Exception as e:
+                print(f"⚠️ narrative bets exposure: {e}")
         cx = _cross_state(session, b.id, now)
         if cx and cx["authors"] >= CROSS_MIN_AUTHORS:
             plan.append(("cross", None))
@@ -196,7 +241,7 @@ def open_bets(session, now=None):
         for kind, brand in plan:
             if (kind, _norm(brand)) in have or open_n + made >= MAX_OPEN:
                 continue
-            ch, _early = model_chance(session, kind, x, n_exposed=len(exposed) or 1)
+            ch, _early = model_chance(session, kind, x, n_exposed=len(exposed) or 1, share=shares.get(_norm(brand)) if brand else None)
             q = QUESTION[kind].format(name=b.name, brand=brand or "", base=last7)
             session.add(NarrativeBet(id=_id(b.id, kind, brand, now), belief_id=b.id, kind=kind, brand=brand, question=q[:240],
                                      opened_at=now, closes_at=now + DAYS * 86400, status="OPEN", chance=round(ch, 4),
@@ -393,7 +438,13 @@ def run(session, now=None):
     now = now or time.time()
     s = check(session, now)
     o = open_bets(session, now)
-    return {"settled": s, "opened": o}
+    try:
+        rp = reprice(session, now)
+    except Exception as e:
+        session.rollback()
+        rp = f"error: {e}"[:120]
+        print(f"⚠️ narrative bets reprice: {e}")
+    return {"settled": s, "opened": o, "repriced": rp}
 
 
 # ───────────────────────────── for the market and the pages ─────────────────────────────

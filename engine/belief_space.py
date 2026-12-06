@@ -205,7 +205,7 @@ def regroup(session, now=None, force=False):
         return None
     # every story with a belief read from it — except those a moderator detached (no narrative, marked placed)
     links = [l for l in session.query(B.BeliefLink).filter(B.BeliefLink.extract.isnot(None)).order_by(B.BeliefLink.ts).all()
-             if l.belief_id is not None or l.assigned is None]
+             if (l.belief_id is not None or l.assigned is None) and not B._corrects(l)]   # corrections are not members
     ex = {l.id: json.loads(l.extract) for l in links}
     vec = embed(session, [e["belief"] for e in ex.values()])
     m = mu(session)
@@ -262,6 +262,12 @@ def regroup(session, now=None, force=False):
                          "retired": retired, "join": j, "join_by": how}
     r.detail = json.dumps(d)
     session.commit()
+    try:                                                  # corrections: placed again against the regrouped narratives
+        B.place_corrections(session, now)
+        session.commit()
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ corrections after regroup: {e}")
     print(f"💭 narratives regrouped: {len(items)} stories → {len(clusters)} narratives (line {j}, {how}; "
           f"{kept_n} kept their id, {new_n} new, {retired} retired)")
     return d["last_regroup"]

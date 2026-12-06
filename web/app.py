@@ -74,6 +74,7 @@ async def startup_event():
             "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS assigned INTEGER",
             "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS sim DOUBLE PRECISION",
             "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS url VARCHAR(400)",
+            "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS us INTEGER",
             "ALTER TABLE story_voices ADD COLUMN IF NOT EXISTS checked INTEGER",
             "ALTER TABLE story_bridges ADD COLUMN IF NOT EXISTS checked INTEGER",
             # 1 Dec 2026: results from the old keyword-only searches are retired; only AI-checked ones are read

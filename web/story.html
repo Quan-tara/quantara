@@ -1089,7 +1089,7 @@ async function story(sid) {
   const windowHtml = isOpen ? `<div class="window">
       <div class="bar"><i style="width:${(100 * Math.min(1, (d.now - d.listed_at) / full)).toFixed(1)}%"></i></div>
       <div class="window-txt"><span>listed ${when(d.listed_at)}</span><span>closes in ${dur(d.closes_at - d.now)}</span><span>${when(d.closes_at)}</span></div></div>`
-    : d.status === "DELISTED" ? `<div class="note">Removed by the moderators${d.delisted && d.delisted.reason ? ` — ${esc(d.delisted.reason)}` : ""}. All positions on it were refunded.</div>`
+    : d.status === "DELISTED" ? `<div class="note">${d.delisted && d.delisted.why ? `Closed — ${esc(d.delisted.why)}` : `Removed${d.delisted && d.delisted.reason ? ` — ${esc(d.delisted.reason)}` : " by the moderators"}`}. All positions on it were refunded.</div>`
     : d.status === "MERGED" ? `<div class="note">This was the same event as another listed story, headlined differently. It was merged into <a href="/story/${encodeURIComponent(d.merged_into)}">that story</a>, which carries on from here.</div>`
     : isClosed ? `<div class="window"><div class="window-txt"><span>listed ${when(d.listed_at)}</span><span>closed ${when(d.closed_at)}</span></div></div>`
     : d.rules.score ? `<div class="note">Not listed yet. A story lists at score <b>${d.rules.score}</b> with <b>${d.rules.outlets}+</b> outlets — this one is at <b>${(d.score || 0).toFixed(1)}</b> with <b>${d.outlets}</b> outlet${d.outlets === 1 ? "" : "s"}.</div>`

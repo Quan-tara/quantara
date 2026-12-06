@@ -749,3 +749,6 @@ from engine.narrative_bets import NarrativeBet  # noqa: E402,F401
 from engine.narrative_posts import NarrativePost, NarrativeRead  # noqa: E402,F401
 from engine.meaning import MeaningTick  # noqa: E402,F401
 from engine.communities import CommunityAccount, Community, CommunityRun  # noqa: E402,F401
+from engine.stream import StreamPost, StreamSample, StreamHour, StreamState  # noqa: E402,F401
+from engine.stream_model import StreamLabel, StreamModelRow  # noqa: E402,F401
+from engine.stream_match import StoryPost  # noqa: E402,F401

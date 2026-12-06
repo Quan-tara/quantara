@@ -621,10 +621,11 @@ def _summary(session, b, now, links=None):
         from engine.everyday import brand_in
     except Exception:
         brand_in = lambda ts: None
-    order, spell = [], {}
+    order, spell, brandless = [], {}, 0
     for l in links:
         bn = (l.brand or brand_in([l.title or ""]) or "").replace("’", "'").strip()   # older readings stored no brand
         if not bn:
+            brandless += 1
             continue
         k = bkey(bn)
         if k not in spell:
@@ -642,6 +643,9 @@ def _summary(session, b, now, links=None):
     return {"id": b.id, "name": b.name, "claim": b.claim, "action": b.action, "family": b.family,
             "family_label": FAMILIES.get(b.family, b.family), "first_ts": b.first_ts, "last_ts": b.last_ts,
             "stories": len(links), "brands": brands[:20], "brand_count": len(brands),
+            # separate places it showed up: each brand once, each story without a brand on its own (two outlets
+            # reporting one Denny's settlement are one place, not two)
+            "places": len(brands) + brandless,
             "last_3d": d3, "prev_3d": p3, "trend": "new" if b.first_ts >= now - 3 * 86400 else
             ("growing" if d3 > p3 * 1.3 and d3 >= 2 else "fading" if d3 < p3 * 0.7 else "steady"),
             "per_day_14d": days, "epidemic": epidemic(days, (now - b.first_ts) / 86400), "life": _life(session, ids), "emotion": _emotion(session, ids),
@@ -690,10 +694,15 @@ def board(session, days=14, now=None):
             "calls_today": _calls["n"] if _calls["day"] == time.strftime("%Y-%m-%d", time.gmtime(now)) else 0}
 
 
+MIN_PLACES = 2
+
+
 def board_live(session, now=None, days=14, max_n=12):
     """Narratives for the board (framework step 2): the live ones, most active first, each with the sids of its stories
-    that are on the board now, so the page can nest their bets under it. A narrative shows when it has 2+ stories in
-    the window or carries a listed story. Read-only: nothing here changes bets or scores."""
+    that are on the board now, so the page can nest their bets under it. Read-only: nothing here changes bets or scores.
+    6 Dec 2026: a narrative is bigger than one company — it is shown only once it showed up in MIN_PLACES places (two
+    brands, or a brand and a story without one). Until then it is one brand's story, and a listed story of it stays
+    with the other single stories on the board."""
     from db.models import Narrative
     now = now or time.time()
     listed = {sid for (sid,) in session.query(Narrative.sid).filter(Narrative.status == "LISTED").all()}
@@ -707,11 +716,11 @@ def board_live(session, now=None, days=14, max_n=12):
     out = []
     for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - days * 86400).all():
         x = _summary(session, b, now)
-        if x["stories"] < 2 and b.id not in by_b:
+        if x["places"] < MIN_PLACES:
             continue
         ep = x["epidemic"]
         out.append({k: x[k] for k in ("id", "name", "claim", "action", "family_label", "stories", "last_3d", "prev_3d",
-                                      "trend", "brands", "brand_count", "exposed", "per_day_14d")}
+                                      "trend", "brands", "brand_count", "places", "exposed", "per_day_14d")}
                    | {"phase": ep.get("phase"), "r": ep.get("r"), "reliable": ep.get("reliable"), "doubling_days": ep.get("doubling_days"),
                       "half_life_days": ep.get("half_life_days"), "listed_sids": by_b.get(b.id, []),
                       "emotion": (x.get("emotion") or {}).get("now") if isinstance(x.get("emotion"), dict) else None,

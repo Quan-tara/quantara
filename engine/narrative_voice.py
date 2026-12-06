@@ -5,8 +5,8 @@ A narrative is grouped and matched by a neutral belief sentence ("Stores use you
 emotion, so stories about different brands meet in one place. That sentence is right for matching and wrong for people:
 it reads like a report. This module writes, for every live narrative, what a regular person sees on the board:
 
-  headline  the narrative as people would say it to a friend — the brand in it, who gets hurt, plain words
-  new       what happened most recently, from the newest story ("The FTC is now investigating Walmart and United")
+  headline  the belief as people would say it to a friend — about a kind of company, never one brand, plain words
+  new       what happened most recently, naming its brand ("The FTC is now investigating Walmart and United")
   quote     one real Bluesky post that carries it (chosen by the AI from the posts the gate kept), or none
 
 Only facts from the story headlines are used; a suspicion stays a suspicion ("fans think…"). The neutral sentence keeps
@@ -20,7 +20,8 @@ from sqlalchemy import Column, Float, Integer, String, Text
 
 from db.database import Base
 
-V = 1                    # version of the prompt below: a higher one rewrites every narrative once
+V = 2                    # version of the prompt below: a higher one rewrites every narrative once
+                         # (2: the headline is the belief, never one brand — the brand goes in "what's new")
 REDO_H = 3               # a narrative's text is rewritten at most this often (when a newer story joined it)
 MAX_PER_RUN = 4
 DAILY_CALLS = 30
@@ -46,26 +47,28 @@ class NarrativeVoice(Base):
     ts           = Column(Float, nullable=True)
 
 
-_PROMPT = """You write the headline people see for a narrative on a site where regular Americans follow trouble at food brands.
-A narrative is a belief people retell. Write it so anyone - a busy parent, a teenager, a retiree - gets it in two seconds,
-feels it is about them, and wants to know what happens next.
+_PROMPT = """You write what people see for a narrative on a site where regular Americans follow trouble at food brands.
+A narrative is a belief people retell that is BIGGER than any one company — it jumps from brand to brand. The stories
+below are its evidence. Write it so anyone - a busy parent, a teenager, a retiree - gets it in two seconds and feels it
+is about them.
 
 The belief (neutral wording, used inside the site): "{claim}"
 Recent stories that carry it, newest first:
 {stories}
 
 Write:
-- "headline": at most 12 words. Name the brand (the one in the newest story, or two if both matter). Say who gets hurt,
-  using "you" or "your" where it fits. Everyday words only - no jargon (not "surveillance pricing", "shrinkflation",
-  "dynamic pricing", "consumers", "narrative"). Only what the stories say: if it is a suspicion or a claim, keep it one
-  ("fans think...", "people say..."). No exclamation marks, no ALL CAPS.
-- "new": one short sentence, at most 20 words: what happened in the newest story, in plain words.
+- "headline": at most 12 words. The BELIEF in everyday words, about a kind of company (stores, fast-food chains,
+  restaurants, snack makers...), NOT about one brand — no brand name in it. Make it concrete and felt: say what is done
+  to people, using "you" or "your" where it fits. Everyday words only - no jargon (not "surveillance pricing",
+  "shrinkflation", "dynamic pricing", "consumers", "narrative", "wage theft"). No exclamation marks, no ALL CAPS.
+- "new": one short sentence, at most 20 words: what happened in the newest story, naming its brand, in plain words.
+  Only what the story says: if it is a suspicion or a claim, keep it one ("fans think...", "people say...").
 {quote_part}
 Good headlines (from other narratives):
-"Walmart might be charging you more because of who you are"
-"Uncrustables keep vanishing and fans think Smucker wants it that way"
-"Dollar Tree's boss says your stuff is going to get smaller"
-"Hackers used AI to break into DoorDash and took customer data"
+"Stores are charging you more because they know you can't say no"
+"Snack makers keep shrinking the bag and charging the same"
+"Big chains hold back the pay their workers earned"
+"Your personal data is being used to set your prices"
 Answer JSON only: {{"headline": "...", "new": "..."{quote_json}}}"""
 
 _QUOTE = """- "quote": the number of the ONE post below that best says this belief in a real person's words - clear on its own,

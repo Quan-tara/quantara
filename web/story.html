@@ -714,7 +714,7 @@ function narrCard(n, bySid, now) {
         <span>🎯</span><span class="t" title="${esc(b.question)}">${esc(b.short || b.question)}</span>
         <span class="mono">YES <b style="color:var(--green)">${Math.round(b.price)}</b> · ${dur(b.closes_at - now)}</span></a>`).join("")}</div>` : ""}
     ${bets.length ? `<div style="display:grid;gap:6px">${bets.map(s => `<a class="nbet" href="/story/${encodeURIComponent(s.sid)}">
-        <span>${s.bet && s.bet.viral ? "📣" : "🔥"}</span><span class="t">${esc(s.short_title || s.title)}</span>
+        <span>${s.bet && s.bet.kind === "cave" ? "🏳️" : "🔥"}</span><span class="t"><b>${s.bet && s.bet.kind === "cave" ? `Will ${esc(s.bet.company || s.company || "they")} back down?` : "Will it tip?"}</b> ${esc(s.short_title || s.title)}</span>
         <span class="mono">YES <b style="color:var(--red)">${Math.round(s.price)}%</b> · ${dur(s.closes_at - now)}</span></a>`).join("")}</div>`
       : (n.bets || []).length ? "" : `<div class="card-meta"><span>${esc(n.no_bets || "No open bet right now")}</span></div>`}
     <a href="/n/${n.id}" style="font-size:12px">Open the narrative ›</a>
@@ -786,11 +786,12 @@ async function board() {
   $("#main").innerHTML = `
     <section class="panel">
       <div class="howline">
-        <span><b>How to play:</b> every story here has just started spreading. <b>🔥 Will it tip?</b> (trouble for a brand) or <b>📣 Will it go viral?</b> (everyday stories people talk about) — bet YES if you think it blows up, NO if it blows over. <a href="/network" style="white-space:nowrap">🌐 See how the stories connect ›</a></span>
+        <span><b>How to play:</b> every bet is about a fresh story of trouble for a food brand, and the belief people take from it (the narrative). <b>🔥 Will the story tip?</b> <b>🎯 Will the same complaint hit another brand within 3 days?</b> <b>🏳️ Will the brand back down?</b> Or <b>🔍 spot it first</b>, before the news. Bet YES if you think it blows up, NO if it blows over. <a href="/network" style="white-space:nowrap">🌐 See how the stories connect ›</a></span>
         <button class="btn ghost" onclick="HOW_OPEN=!HOW_OPEN;$('#how-more').hidden=!HOW_OPEN;this.textContent=HOW_OPEN?'HIDE':'HOW IT WORKS'">HOW IT WORKS</button>
       </div>
       <div class="rules" id="how-more" hidden>
-        <span>Stories are picked from US food news, Reddit and Bluesky when people are really talking about them and something is at stake: prices, safety, trust or a boycott.</span>
+        <span>Stories are picked from US food news, Reddit and Bluesky when people are really talking about them and something is at stake: prices, safety, trust or a boycott. Each one is shown under the narrative it carries — the belief people retell ("Companies charge you more when you have no choice"), which spreads from brand to brand.</span>
+        <span><b>🎯 Narrative bets:</b> will the same complaint hit another brand within 3 days, will the narrative have more new stories next week than this week, will it reach a new group of people. Settled from news stories, each confirmed by a second AI model.</span>
         <span><b>Will it tip?</b> A story tips within 5 days in one of two ways: it reaches its target number of news outlets <b>and</b> people talk about it beyond the news (Bluesky, YouTube), <b>or</b> the talk about it on Bluesky at least doubles (25+ posts a day; for stories that started on Bluesky, 20+ complaining posts in 3 hours). It's checked every few hours and settled automatically. The winner gets 100 credits per unit; prices are the chance in %. <b>⚡ Early calls</b> in a story's first 12 hours pay <b>120</b>.</span>
         <span><b>The Food Reputation Index</b> is one number for how much trouble the US food industry is in right now: half food-safety news (recalls, outbreaks), half the biggest stories here. Companies watch it and insure against it; your bets help it warn them early.</span>
         <span><b>🔍 Spot it:</b> think trouble is brewing at a brand (anger online, a price change, a staff dispute) that the news hasn't picked up yet? Spot it, with a reason. If a real story about that brand appears within 14 days, you win <b>100 credits + 20 for every day you were early</b> (+50 if you were first). If nothing happens, you lose nothing. Up to 3 open spots at a time.</span>
@@ -809,18 +810,15 @@ async function board() {
         : `<div class="empty">No narrative is active right now.</div>`}
     </section>
     <section class="panel">
-      <div class="ph"><span class="lbl">Listed now</span>
+      <div class="ph"><span class="lbl">Stories</span>
         <div class="tabs" style="flex-wrap:wrap">${[["all", "ALL"], ...groups.map(g => [g, g.toUpperCase()])].map(([k, l]) =>
           `<button class="${BOARD_ARENA === k ? "on" : ""}" onclick="setArena('${esc(k)}')">${esc(l)} · ${cnt(k)}</button>`).join("")}</div></div>
       ${(() => {
-        const vir = open.filter(s => s.bet && s.bet.viral && !inNarr.has(s.sid)), trb = open.filter(s => !(s.bet && s.bet.viral) && !inNarr.has(s.sid));
+        const loose = open.filter(s => !inNarr.has(s.sid));
         const nested = open.filter(s => inNarr.has(s.sid)).length;
-        return `<div class="kind-h"><b>🔥 Will it tip?</b><span>Trouble for a brand — lawsuits, boycotts, prices, safety. These count in the Food Reputation Index.</span></div>
-          ${trb.length ? `<div class="cards">${trb.map(card).join("")}</div>`
-            : `<div class="empty">${nested ? "Open trouble stories are shown under their narrative above." : "No brand in trouble is spreading right now. New ones appear as soon as one starts to spread."}</div>`}
-          <div class="kind-h"><b>📣 Will it go viral?</b><span>Everyday stories people talk about — drive-thru videos, reviews, workers' reveals. Just for fun; not in the index.</span></div>
-          ${vir.length ? `<div class="cards">${vir.map(card).join("")}</div>`
-            : `<div class="empty">${nested ? "Open everyday stories are shown under their narrative above." : "No everyday story is spreading right now."}</div>`}`;
+        return `<div class="kind-h"><b>🔥 New stories, narrative not read yet</b><span>Trouble for a brand that has just started spreading. Once the belief it carries is read (usually within the hour), it moves under that narrative above.</span></div>
+          ${loose.length ? `<div class="cards">${loose.map(card).join("")}</div>`
+            : `<div class="empty">${nested ? "Every open story is shown under its narrative above." : "No brand in trouble is spreading right now. New ones appear as soon as one starts to spread."}</div>`}`;
       })()}
     </section>
     <section class="panel">
@@ -1784,7 +1782,9 @@ function renderMarket() {
     const canG = MK.open && ME && !(held && held.side === "FADE");
     const canF = MK.open && ME && !(held && held.side === "GROW");
     const L = isLine() ? MK.bet : null;
+    const nar = (STORY && STORY.narratives && STORY.narratives[0]) || null;
     body = `<div class="tp">
+      ${nar ? `<div class="bd-note">This story carries <a href="/n/${nar.id}"><b>“${esc(nar.name)}”</b></a> — the belief people take from it, and that spreads to other brands.</div>` : ""}
       ${L && isTip() ? tipBox(L) : L && isCave() ? `<div style="font-size:16px;font-weight:700">🏳️ Will ${esc(L.company || "the brand")} back down by ${DAYS[new Date(L.deadline * 1000).getDay()]} ${when(L.deadline).split(",").pop()}?</div>
         <div class="bd-note">Backing down = an apology, reversing the change, or bringing the item back. A public statement alone doesn't count.</div>
         ${L.hint ? `<div class="note" style="padding:0;color:var(--amber)">⚠ Possible cave spotted: “${esc(L.hint)}”. Waiting for a moderator to confirm.</div>` : ""}

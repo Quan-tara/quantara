@@ -742,3 +742,6 @@ from engine.miss_audit import MissEvent  # noqa: E402,F401
 from engine.news_history import HistSeries, HistEpisode  # noqa: E402,F401
 from engine.emotion import EmotionTick  # noqa: E402,F401
 from engine.celebrity import CelebTick  # noqa: E402,F401
+# framework step 1 (6 Dec 2026): meaning as numbers + the automatic checks
+from engine.embed import Embedding  # noqa: E402,F401
+from engine.audit import AuditTick, AuditPair  # noqa: E402,F401

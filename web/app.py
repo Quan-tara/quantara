@@ -1450,6 +1450,12 @@ def serve_markets():
     return RedirectResponse("/stories")
 
 
+@app.get("/checks")
+def serve_checks():
+    """Moderator checks (stories not listed, Bluesky spikes, what we missed) — moved off the board 6 Dec 2026."""
+    return FileResponse(os.path.join(os.path.dirname(__file__), "story.html"))
+
+
 @app.get("/me")
 def serve_me():
     return FileResponse(os.path.join(os.path.dirname(__file__), "story.html"))

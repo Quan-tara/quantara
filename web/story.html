@@ -802,7 +802,7 @@ async function board() {
     <section class="panel" id="fri"></section>
     <section class="panel" id="spots">${spotsSection()}</section>
     <section class="panel reported" id="reported" hidden></section>
-    <section class="panel" id="cands" hidden></section>
+    <div id="cands" hidden style="text-align:right;font-size:12px"></div>
     <section class="panel">
       <div class="ph"><span class="lbl">Narratives now</span><span class="tag">${NB.narratives.length}</span></div>
       <div class="kind-h"><span>The beliefs people retell about food brands right now. One narrative, many stories and brands; the bets on its stories sit under it.</span></div>
@@ -830,21 +830,31 @@ async function board() {
   reportedPosts();
 }
 let CANDS_OPEN = false;
-async function candidates() {
-  const el = $("#cands"); if (!el || !ME) return;
-  const r = await fetch("/api/stories/candidates?user_id=" + encodeURIComponent(ME.id)).catch(() => null);
-  if (!r || !r.ok) return;                       // not a moderator → stays hidden
-  const d = await r.json();
+async function candidates() {                   // board: moderators get one quiet link to the checks page
+  const el = $("#cands"); if (!el || !ME || !IS_MOD) return;
   el.hidden = false;
+  el.innerHTML = `<a href="/checks">🔧 Checks (moderators) ›</a>`;
+}
+async function checksPage() {
+  // 6 Dec 2026: the moderator checks moved off the board to their own page (/checks)
+  document.title = "Checks — Quantara";
+  if (!ME || !IS_MOD) { $("#main").innerHTML = `<section class="panel"><div class="ph"><span class="lbl">Checks</span></div><div class="empty">Moderators only.</div></section>`; return; }
+  if (!$("#cands-full")) $("#main").innerHTML = `<section class="panel"><div class="ph"><span class="lbl">Checks</span><a href="/stories" class="mono" style="font-size:10px">‹ back to stories</a></div>
+      <div class="kind-h"><span>Is the system catching the right stories? Nothing here is shown to players.</span></div>
+      <div id="cands-full"></div></section>`;
+  const el = $("#cands-full");
+  const r = await fetch("/api/stories/candidates?user_id=" + encodeURIComponent(ME.id)).catch(() => null);
+  if (!r || !r.ok) { el.innerHTML = `<div class="empty">Could not load.</div>`; return; }
+  const d = await r.json();
   el.innerHTML = `<div class="msec"><div class="msec-h"><span>1 · Stories we found but didn't list</span>
-      <button class="btn ghost" onclick="CANDS_OPEN=!CANDS_OPEN;candidates()">${CANDS_OPEN ? "HIDE" : `SHOW ${d.stories.length}`}</button></div>
-      <div class="msec-d">Moderators only. Brand stories from the latest reading (${d.ts ? when(d.ts) : "none yet"}) that didn't make the board, each with the reason why. Use it to spot a good story the filter missed.</div></div>
+      <button class="btn ghost" onclick="CANDS_OPEN=!CANDS_OPEN;checksPage()">${CANDS_OPEN ? "HIDE" : `SHOW ${d.stories.length}`}</button></div>
+      <div class="msec-d">Brand stories from the latest reading (${d.ts ? when(d.ts) : "none yet"}) that didn't make the board, each with the reason why. Use it to spot a good story the filter missed.</div></div>
     ${!CANDS_OPEN ? ""
       : d.stories.length ? `<div class="list">${d.stories.map(c => `<div class="li"><a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title)}</a>
           <div class="m"><b class="mono">${(c.score ?? 0).toFixed(1)}</b><span>${c.outlets} outlet${c.outlets === 1 ? "" : "s"}</span>${sectorTag(c.sector)}${c.company ? `<span>🏢 ${esc(c.company)}</span>` : ""}${trendTag(c.trending)}${c.buzz != null ? `<span title="Bluesky posts in the last 24h">🦋 ${c.buzz}</span>` : ""}${c.views != null ? `<span title="YouTube views, videos from the last 3 days">▶ ${fmtViews(c.views)}</span>` : ""}<span style="color:var(--dim)">${esc(c.why_not)}</span></div></div>`).join("")}</div>`
       : `<div class="empty">Nothing found in the latest reading.</div>`}
-    <div id="rising"></div><div id="attn"></div><div id="miss"></div>`;
-  risingPanel(); attnPanel(); missPanel();
+    <div id="rising"></div><div id="miss"></div>`;
+  risingPanel(); missPanel();
 }
 async function risingPanel() {
   const el = document.getElementById("rising"); if (!el) return;
@@ -857,22 +867,6 @@ async function risingPanel() {
     ${d.rising.length ? `<div class="list">${d.rising.map(row).join("")}</div>`
       : `<div class="note">Nothing spiking right now. A brand needs about 6 checks (≈ 8 hours) before a spike can be called.${d.busiest_now.length ? ` Busiest now: ${d.busiest_now.slice(0, 6).map(b => `${esc(b.brand)} ${b.posts_3h}`).join(" · ")}.` : ""}</div>`}`;
 }
-async function attnPanel() {
-  const el = document.getElementById("attn"); if (!el) return;
-  let d; try { d = await (await fetch("/api/attention")).json(); } catch (e) { return; }
-  const views = n => n >= 1e6 ? (n / 1e6).toFixed(1) + "M" : n >= 1e3 ? Math.round(n / 1e3) + "k" : String(n || 0);
-  const item = (i, size) => `<div class="li"><span>${i.url ? `<a href="${esc(i.url)}" target="_blank" rel="noopener">${esc((i.title || "").slice(0, 110))}</a>` : esc((i.title || "").slice(0, 110))}</span>
-      <div class="m"><b>${esc(i.brand || "")}</b><span class="mono">${size}</span>${i.source ? `<span>${esc(i.source)}</span>` : ""}<span>${esc(when(i.ts))}</span></div></div>`;
-  const block = (label, arr, fmt, empty) => `<div class="msub">${label}</div>
-    ${arr.length ? `<div class="list">${arr.map(i => item(i, fmt(i))).join("")}</div>` : `<div class="note">${empty}</div>`}`;
-  const watch = (d.watch || []).filter(w => w.status !== "active");
-  el.innerHTML = `<div class="msec"><div class="msec-h"><span>3 · Attention before trouble</span><span class="tag">test · last 3 days</span></div>
-      <div class="msec-d">Things that pull people towards a brand before there is real pressure: big videos, brands being laughed at, new names. Nothing here counts in the index; we check later whether attention comes before damage.</div></div>
-    ${block("📺 Big videos about a brand", d.videos || [], i => "▶ " + views(i.size) + (i.comments && i.comments.comments ? ` · 💬 ${i.comments.comments} read, ${Math.round(100 * i.comments.complaints / i.comments.comments)}% complain` : ""), "No big brand video found yet — YouTube is searched every 2 hours.")}
-    ${block("😂 Laughed at", d.ridicule || [], i => "score " + (i.size || 0).toFixed(1), "No brand being roasted in the news right now.")}
-    ${block("🆕 New brands on the list", d.new_brands || [], i => "", "None yet — a name becomes a brand once it shows up in 2 separate stories.")}
-    ${watch.length ? `<div class="note">Watching: ${watch.slice(0, 8).map(w => `${esc(w.name)} (${w.hits})`).join(" · ")}</div>` : ""}`;
-}
 async function missPanel() {
   const el = document.getElementById("miss"); if (!el) return;
   let d; try { d = await (await fetch("/api/reality/misses")).json(); } catch (e) { return; }
@@ -881,7 +875,7 @@ async function missPanel() {
   const lbl = { attention: "Attention spikes (Wikipedia)", price: "Share falls (beyond the market)" };
   const tag = { ahead: `<b style="color:var(--green)">seen ahead</b>`, same: `<b style="color:var(--amber)">seen, not early</b>`, missed: `<b style="color:var(--red)">missed</b>` };
   const evs = (d.events || []).filter(e => e.seen !== "ahead").slice(0, 12);
-  el.innerHTML = `<div class="msec"><div class="msec-h"><span>4 · What we missed</span><span class="tag">test · last ${d.days} days</span></div>
+  el.innerHTML = `<div class="msec"><div class="msec-h"><span>3 · What we missed</span><span class="tag">test · last ${d.days} days</span></div>
       <div class="msec-d">Checked backwards from real damage: for every brand with a sudden attention spike or a share fall beyond the market, did we have a story about it before? Every miss shows a gap (a word, a brand, a source). Pageviews also jump for good news and shares for earnings — the headlines show which it was. Recorded only.</div></div>
     ${Object.keys(k).length ? `<div class="list">${Object.entries(k).map(([kind, v]) => `<div class="li"><span>${esc(lbl[kind] || kind)}</span>
       <div class="m"><span>${v.shocks} shocks</span>${v.missed_not_reputation ? `<span>${v.missed_not_reputation} were business / good news — not counted</span>` : ""}<span>seen ahead ${pct(v.ahead_rate)}</span><b style="color:var(--red)">missed ${pct(v.miss_rate)}</b>${v.missed_unread ? `<span>(${v.missed_unread} misses not read yet)</span>` : ""}</div></div>`).join("")}</div>`
@@ -1855,9 +1849,9 @@ async function doTrade(side, action, units) {
 const m = location.pathname.match(/^\/story\/([^/]+)/);
 const PATH = location.pathname;
 const PAGE = m ? "story" : PATH.startsWith("/leaderboard") ? "lb" : PATH.startsWith("/history") ? "hist"
-  : PATH.startsWith("/me") ? "me" : "board";
+  : PATH.startsWith("/me") ? "me" : PATH.startsWith("/checks") ? "checks" : "board";
 const RENDER = () => m ? (decodeURIComponent(m[1]).startsWith("sp") ? spotPage(decodeURIComponent(m[1])) : story(decodeURIComponent(m[1]))) : PAGE === "lb" ? leaderboardPage() : PAGE === "hist" ? historyPage()
-  : PAGE === "me" ? mePage() : board();
+  : PAGE === "me" ? mePage() : PAGE === "checks" ? checksPage() : board();
 loadRole().then(RENDER);
 setInterval(() => { if (!document.hidden && !(m && (dcBusy() || REPLY_TO != null))) RENDER(); }, 5 * 60 * 1000);
 setInterval(() => { if (!document.hidden && m && MK && document.activeElement?.id !== "tp-u") loadMarket(MK.sid); }, 30 * 1000);

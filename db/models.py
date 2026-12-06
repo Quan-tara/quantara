@@ -746,3 +746,6 @@ from engine.celebrity import CelebTick  # noqa: E402,F401
 from engine.embed import Embedding  # noqa: E402,F401
 from engine.audit import AuditTick, AuditPair  # noqa: E402,F401
 from engine.narrative_bets import NarrativeBet  # noqa: E402,F401
+from engine.narrative_posts import NarrativePost, NarrativeRead  # noqa: E402,F401
+from engine.meaning import MeaningTick  # noqa: E402,F401
+from engine.communities import CommunityAccount, Community, CommunityRun  # noqa: E402,F401

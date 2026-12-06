@@ -1,0 +1,375 @@
+"""
+How close two beliefs are, and when they are one narrative (6 Dec 2026, after the first live check).
+
+What the live check showed: in the raw meaning numbers almost any two complaints about food companies look alike —
+"prices are greedy" vs "workers are underpaid" scored 0.875, so at the 0.80 line unrelated stories piled into one
+narrative ("Event Gouging Tactics" held a collectible-socks complaint, Kroger pricing errors and a table-turnover story).
+
+The fix, all automatic:
+  space      every belief sentence shares a common part ("something about food companies being bad"). It is the mean
+             of all belief sentences read (MU), taken away before comparing, so what is left is what makes a belief
+             different. Similarity = cosine of (a − MU) and (b − MU), "centred".
+  the line   set by the second model (engine/audit judges pairs of beliefs as same / different; the lowest similarity at
+             which at least 85% of pairs above it are the same belief). Until enough pairs are judged, the line sits halfway
+             between the closest known-different pair and the typical known-same pair (engine/audit.KNOWN_PAIRS), so
+             beliefs known to differ can never share a narrative. Splitting is the safer mistake: a split narrative is
+             merged later, a mixed one misleads.
+  calibrate  while fewer than TARGET_PAIRS pairs are judged, more are judged every collector run (not once a day), so
+             the line is set within a day of the Groq key being added.
+  regroup    when the space or the line moves, every story is grouped again from the beliefs already read from it (no
+             AI call repeated). Narratives keep their ids when most of their stories stay together, so bets, pages and
+             community data stay attached; a narrative left with no story is retired and its open bets are refunded.
+  names      a narrative that changed a lot is named again by the AI from its stories' beliefs; if the AI says they are
+             not one belief, that is counted on the audit page (a check on the grouping that needs no person).
+"""
+import json
+import math
+import time
+
+from sqlalchemy import Column, Float, Integer, String, Text
+
+from db.database import Base
+
+JOIN_FALLBACK = 0.80          # only if there is nothing to set the line from at all
+FLOOR_GAP = 0.03              # the line sits this far above the closest known-different pair
+MERGE_GAP = 0.06
+TARGET_PAIRS = 120
+PAIRS_PER_RUN = 2             # second-model calls per collector run while calibrating (30 pairs each)
+MU_GROW = 0.5                 # the common part is measured again when the beliefs read grew by half
+REGROUP_MOVE = 0.02
+RENAME_GROW = 1.6             # a narrative is named again when it has grown to this many times its stories at naming
+
+
+class BeliefSpace(Base):
+    __tablename__ = "belief_space"
+
+    id        = Column(Integer, primary_key=True)
+    mu        = Column(Text, nullable=True)            # the common part (base64 float32)
+    n         = Column(Integer, nullable=True)         # belief sentences it was measured on
+    version   = Column(Integer, nullable=False, default=0)
+    join_at   = Column(Float, nullable=True)           # the line the current grouping was made with
+    join_by   = Column(String(24), nullable=True)      # "second model" | "known pairs" | "fallback"
+    grouped_v = Column(Integer, nullable=True)         # the space version the current grouping was made in
+    ts        = Column(Float, nullable=True)
+    detail    = Column(Text, nullable=True)            # JSON: last regroup, renames, mixed narratives found
+
+
+_mem = {"mu": None, "v": None}
+
+
+def row(session):
+    r = session.get(BeliefSpace, 1)
+    if r is None:
+        r = BeliefSpace(id=1, version=0)
+        session.add(r)
+        session.flush()
+    return r
+
+
+def mu(session):
+    r = row(session)
+    if r.mu is None:
+        return None
+    if _mem["v"] != r.version:
+        from engine.embed import _unpack
+        _mem.update(mu=_unpack(r.mu), v=r.version)
+    return _mem["mu"]
+
+
+def centre(v, m):
+    """The belief minus the common part, normalised."""
+    if m is None:
+        return v
+    d = [a - b for a, b in zip(v, m)]
+    n = math.sqrt(sum(x * x for x in d)) or 1.0
+    return [x / n for x in d]
+
+
+def sim(a, b):
+    """Cosine of two centred, normalised vectors."""
+    return sum(x * y for x, y in zip(a, b))
+
+
+def sentences(session, days=120, limit=3000):
+    from engine.beliefs import BeliefLink
+    out = []
+    for (e,) in (session.query(BeliefLink.extract).filter(BeliefLink.extract.isnot(None), BeliefLink.ts >= time.time() - days * 86400)
+                 .order_by(BeliefLink.ts.desc()).limit(limit).all()):
+        try:
+            out.append(json.loads(e)["belief"])
+        except Exception:
+            pass
+    return list(dict.fromkeys(out))
+
+
+def measure_mu(session, force=False):
+    """Measure the common part again when the beliefs read grew by MU_GROW (or never measured). → True if it changed."""
+    from engine.embed import embed, mean, _pack
+    r = row(session)
+    sents = sentences(session)
+    if len(sents) < 20:
+        return False
+    if not force and r.n and len(sents) < r.n * (1 + MU_GROW):
+        return False
+    vec = embed(session, sents)
+    vs = [vec[s] for s in sents if s in vec]
+    if len(vs) < 20:
+        return False
+    m = [sum(c) / len(vs) for c in zip(*vs)]            # not normalised: the plain mean is what is shared
+    r.mu, r.n, r.version, r.ts = _pack(m), len(vs), (r.version or 0) + 1, time.time()
+    session.flush()
+    return True
+
+
+# ───────────────────────────── the line ─────────────────────────────
+def known_sims(session):
+    """[(similarity, same?)] of the known pairs in the current space."""
+    from engine.audit import KNOWN_PAIRS
+    from engine.embed import embed
+    m = mu(session)
+    vec = embed(session, [x for a, b, _ in KNOWN_PAIRS for x in (a, b)])
+    out = []
+    for a, b, same in KNOWN_PAIRS:
+        if a in vec and b in vec:
+            out.append((sim(centre(vec[a], m), centre(vec[b], m)), same))
+    return out
+
+
+def line(session):
+    """(join, merge, how): the second model's line if calibrated, else just above every known-different pair."""
+    try:
+        from engine.audit import calibrated_join
+        j = calibrated_join(session)
+    except Exception:
+        j = None
+    if j is not None:
+        how = "second model"
+    else:
+        ks = known_sims(session)
+        diff = sorted(s for s, same in ks if not same)
+        same = sorted(s for s, same in ks if same)
+        if diff and same and same[len(same) // 2] > diff[-1]:
+            j, how = (diff[-1] + same[len(same) // 2]) / 2, "known pairs"      # halfway: the widest margin to both
+        elif diff:
+            j, how = min(0.97, diff[-1] + FLOOR_GAP), "known pairs"
+        else:
+            j, how = JOIN_FALLBACK, "fallback"
+    return round(j, 4), round(min(0.98, j + MERGE_GAP), 4), how
+
+
+# ───────────────────────────── regrouping ─────────────────────────────
+def _cluster(items, join, mrg):
+    """items: [(link, centred vector)] oldest first → list of clusters [{"links": [...], "c": centre, "n": k}]."""
+    clusters = []
+    for l, v in items:
+        best, bs = None, -2.0
+        for c in clusters:
+            x = sim(v, c["c"])
+            if x > bs:
+                best, bs = c, x
+        if best is None or bs < join:
+            clusters.append({"links": [(l, 1.0)], "c": v, "n": 1})
+        else:
+            n = best["n"]
+            m = [a * n + b for a, b in zip(best["c"], v)]
+            nr = math.sqrt(sum(x * x for x in m)) or 1.0
+            best["c"], best["n"] = [x / nr for x in m], n + 1
+            best["links"].append((l, round(bs, 4)))
+    changed = True
+    while changed:                                     # clusters whose centres came close are one belief
+        changed = False
+        for i in range(len(clusters)):
+            for k in range(i + 1, len(clusters)):
+                a, b = clusters[i], clusters[k]
+                if sim(a["c"], b["c"]) >= mrg:
+                    na, nb = a["n"], b["n"]
+                    m = [x * na + y * nb for x, y in zip(a["c"], b["c"])]
+                    nr = math.sqrt(sum(x * x for x in m)) or 1.0
+                    a["c"], a["n"], a["links"] = [x / nr for x in m], na + nb, a["links"] + b["links"]
+                    del clusters[k]
+                    changed = True
+                    break
+            if changed:
+                break
+    return clusters
+
+
+def regroup(session, now=None, force=False):
+    """Group every story again when the space or the line moved. → summary dict, or None when nothing needed doing."""
+    from engine import beliefs as B
+    from engine.embed import embed, _pack
+    now = now or time.time()
+    r = row(session)
+    j, mrg, how = line(session)
+    if not force and r.grouped_v == r.version and r.join_at is not None and abs(r.join_at - j) < REGROUP_MOVE:
+        return None
+    # every story with a belief read from it — except those a moderator detached (no narrative, marked placed)
+    links = [l for l in session.query(B.BeliefLink).filter(B.BeliefLink.extract.isnot(None)).order_by(B.BeliefLink.ts).all()
+             if l.belief_id is not None or l.assigned is None]
+    ex = {l.id: json.loads(l.extract) for l in links}
+    vec = embed(session, [e["belief"] for e in ex.values()])
+    m = mu(session)
+    items = [(l, centre(vec[ex[l.id]["belief"]], m)) for l in links if ex[l.id]["belief"] in vec]
+    if not items:
+        return None
+    clusters = _cluster(items, j, mrg)
+    # keep ids: each new cluster takes the old narrative most of its stories came from (overlap), once
+    old_of = {}
+    for l, _ in items:
+        rb = B._resolve(session, l.belief_id) if l.belief_id else None
+        old_of[l.id] = rb.id if rb else None
+    pairs = []
+    for ci, c in enumerate(clusters):
+        cnt = {}
+        for l, _ in c["links"]:
+            o = old_of.get(l.id)
+            if o:
+                cnt[o] = cnt.get(o, 0) + 1
+        for o, k in cnt.items():
+            pairs.append((k / len(c["links"]), k, ci, o))
+    keep, used = {}, set()
+    for share, k, ci, o in sorted(pairs, reverse=True):
+        if share >= 0.5 and ci not in keep and o not in used:
+            keep[ci] = o
+            used.add(o)
+    kept_n = new_n = 0
+    for ci, c in enumerate(clusters):
+        ls = [l for l, _ in c["links"]]
+        if ci in keep:
+            b = session.get(B.Belief, keep[ci])
+            b.merged_into, b.retired = None, None
+            kept_n += 1
+        else:
+            e = ex[ls[0].id]
+            b = B.Belief(name=e["name"], claim=e["belief"], action=e.get("action"), family=e.get("family") or "other",
+                         first_ts=ls[0].ts, last_ts=ls[-1].ts)
+            session.add(b)
+            session.flush()
+            new_n += 1
+        b.first_ts, b.last_ts = min(l.ts for l in ls), max(l.ts for l in ls)
+        b.centroid, b.n_vec = _pack(c["c"]), c["n"]
+        for l, x in c["links"]:
+            l.belief_id, l.sim, l.assigned = b.id, x, 1
+    live_ids = {session.get(B.Belief, keep[ci]).id for ci in keep}
+    retired = 0
+    for b in session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.retired.is_(None)).all():
+        if b.id not in live_ids and not session.query(B.BeliefLink.id).filter(B.BeliefLink.belief_id == b.id).first():
+            b.retired = now
+            retired += 1
+    r.join_at, r.join_by, r.grouped_v = j, how, r.version
+    d = json.loads(r.detail or "{}")
+    d["last_regroup"] = {"ts": now, "stories": len(items), "narratives": len(clusters), "kept_ids": kept_n, "new": new_n,
+                         "retired": retired, "join": j, "join_by": how}
+    r.detail = json.dumps(d)
+    session.commit()
+    print(f"💭 narratives regrouped: {len(items)} stories → {len(clusters)} narratives (line {j}, {how}; "
+          f"{kept_n} kept their id, {new_n} new, {retired} retired)")
+    return d["last_regroup"]
+
+
+# ───────────────────────────── names ─────────────────────────────
+_NAME = """These belief sentences were read from news headlines and grouped together as ONE narrative (a belief people retell
+about US food & drink companies):
+{items}
+1. Are they really one belief? (true / false)
+2. If yes: the belief in one sentence naming no brand, a 2-4 word name, and what it tells people to do (max 8 words).
+Answer JSON only: {{"one": true, "claim": "", "name": "", "action": ""}}"""
+
+
+def rename(session, now=None, ask=None, max_calls=3):
+    """Name narratives again that grew a lot since they were named (or were never named from their stories)."""
+    from engine import beliefs as B
+    now = now or time.time()
+    r = row(session)
+    d = json.loads(r.detail or "{}")
+    mixed = d.get("mixed") or {}
+    done = 0
+    for b in (session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.retired.is_(None),
+                                             B.Belief.last_ts >= now - 30 * 86400).all()):
+        if done >= max_calls:
+            break
+        ls = session.query(B.BeliefLink.extract).filter(B.BeliefLink.belief_id.in_(B._ids_into(session, b.id)),
+                                                        B.BeliefLink.extract.isnot(None)).all()
+        n = len(ls)
+        if n < 3 or (b.named_n and n < b.named_n * RENAME_GROW):
+            continue
+        sents = list(dict.fromkeys(json.loads(e)["belief"] for (e,) in ls))[:14]
+        if ask is None:
+            from engine.narratives import ask_json as ask
+        done += 1
+        try:
+            res = ask(_NAME.format(items="\n".join(f"- {s}" for s in sents)), max_tokens=160)
+        except Exception:
+            res = None
+        if not isinstance(res, dict):
+            continue
+        b.named_n = n
+        if res.get("one") is False:
+            mixed[str(b.id)] = {"ts": now, "name": b.name, "stories": n}
+            continue
+        mixed.pop(str(b.id), None)
+        if res.get("claim") and res.get("name"):
+            changed = str(res["claim"])[:240] != b.claim
+            b.claim, b.name = str(res["claim"])[:240], str(res["name"])[:60]
+            b.action = str(res.get("action") or b.action or "")[:140] or None
+            if changed:                               # its search phrases were made for the old belief: made again
+                try:
+                    from engine.narrative_life import BeliefTerms
+                    session.query(BeliefTerms).filter(BeliefTerms.belief_id == b.id).delete(synchronize_session=False)
+                except Exception:
+                    pass
+    d["mixed"] = mixed
+    r.detail = json.dumps(d)
+    session.commit()
+    return done
+
+
+def calibrate(session, now=None, ask=None):
+    """While fewer than TARGET_PAIRS pairs are judged, judge more every run (needs the second model)."""
+    from engine import audit as AU
+    now = now or time.time()
+    if ask is None:
+        if not AU.configured():
+            return 0
+        ask = AU.judge
+    n = session.query(AU.AuditPair).filter(AU.AuditPair.ts >= now - AU.PAIR_DAYS * 86400).count()
+    done = 0
+    for _ in range(PAIRS_PER_RUN):
+        if n >= TARGET_PAIRS:
+            break
+        k, _a, _b = AU.check_pairs(session, now, ask)
+        if not k:
+            break
+        n += k
+        done += k
+    session.commit()
+    return done
+
+
+def run(session=None, now=None, ask=None, judge=None):
+    """Called from the collector: measure the common part when due, calibrate the line, regroup if it moved, rename."""
+    own = session is None
+    if own:
+        from db.database import SessionLocal
+        session = SessionLocal()
+    try:
+        now = now or time.time()
+        out = {"mu": measure_mu(session)}
+        session.commit()
+        out["pairs"] = calibrate(session, now, judge)
+        out["regroup"] = regroup(session, now)
+        out["renamed"] = rename(session, now, ask)
+        return out
+    finally:
+        if own:
+            session.close()
+
+
+def status(session, now=None):
+    r = row(session)
+    j, mrg, how = line(session)
+    d = json.loads(r.detail or "{}")
+    return {"join": j, "merge": mrg, "line_from": how, "grouped_with": r.join_at, "space_version": r.version,
+            "space_from_sentences": r.n, "last_regroup": d.get("last_regroup"),
+            "mixed_narratives": list((d.get("mixed") or {}).values()),
+            "known_pairs_now": [{"sim": round(s, 3), "same": same} for s, same in known_sims(session)]}

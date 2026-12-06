@@ -59,8 +59,10 @@ class Belief(Base):
     first_ts    = Column(Float, nullable=False)
     last_ts     = Column(Float, nullable=False, index=True)
     merged_into = Column(Integer, nullable=True)
-    centroid    = Column(Text, nullable=True)       # mean meaning of its stories' belief sentences (engine/embed)
+    centroid    = Column(Text, nullable=True)       # mean meaning of its stories' belief sentences, centred (engine/belief_space)
     n_vec       = Column(Integer, nullable=True)    # how many sentences the centroid averages
+    retired     = Column(Float, nullable=True)      # when a regrouping left it without stories (engine/belief_space)
+    named_n     = Column(Integer, nullable=True)    # stories it had when the AI last named it from them
 
 
 class BeliefLink(Base):
@@ -257,14 +259,11 @@ def record(session, rows, now=None, ask=None):
 
 # ───────────────────────── matching by meaning (6 Dec 2026) ─────────────────────────
 def thresholds(session):
-    """(join, merge): calibrated by engine/audit from a second model's judgements, else the defaults."""
-    try:
-        from engine.audit import calibrated_join
-        j = calibrated_join(session)
-    except Exception:
-        j = None
-    j = j or JOIN
-    return j, min(0.97, j + MERGE_GAP)
+    """(join, merge) in the centred space (engine/belief_space): the second model's line, else just above every
+    known-different pair."""
+    from engine.belief_space import line
+    j, m, _ = line(session)
+    return j, m
 
 
 def _vec(b):
@@ -280,26 +279,37 @@ def _set_vec(b, v, n):
 def _seed_centroids(session, live):
     """Narratives made before 6 Dec have no centre yet: it starts from their name and claim."""
     from engine.embed import embed
+    from engine.belief_space import centre, mu
     need = [b for b in live if not b.centroid]
     if not need:
         return
     got = embed(session, [f"{b.name}: {b.claim}" for b in need])
+    m = mu(session)
     for b in need:
         v = got.get(f"{b.name}: {b.claim}")
         if v:
-            _set_vec(b, v, 1)
+            _set_vec(b, centre(v, m), 1)
 
 
 def assign(session, now=None):
     """Waiting stories join the nearest live narrative by meaning, or start a new one. Returns how many were placed.
     Nothing is guessed: a story whose sentence could not be embedded waits for the next run."""
     from engine.embed import embed, cos, norm
+    from engine import belief_space as BS
     now = now or time.time()
+    try:                                             # the space or the line moved: group everything again first
+        BS.measure_mu(session)
+        session.flush()
+        BS.regroup(session, now)
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ narrative regroup: {e}")
     waiting = session.query(BeliefLink).filter(BeliefLink.assigned.is_(None), BeliefLink.extract.isnot(None)).order_by(BeliefLink.ts).limit(200).all()
     if not waiting:
         return 0
     join, _ = thresholds(session)
-    live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - LIVE_DAYS * 86400).all()
+    m_ = BS.mu(session)
+    live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - LIVE_DAYS * 86400).all()
     _seed_centroids(session, live)
     cands = [(b, _vec(b)) for b in live if b.centroid]
     ex = {l.id: json.loads(l.extract) for l in waiting}
@@ -310,6 +320,7 @@ def assign(session, now=None):
         v = vecs.get(e["belief"])
         if v is None:
             continue
+        v = BS.centre(v, m_)
         best, sim = None, -1.0
         for b, c in cands:
             x = cos(v, c)
@@ -344,7 +355,7 @@ def merge_close(session, now=None):
     from engine.embed import cos, norm
     now = now or time.time()
     _, mrg = thresholds(session)
-    live = [b for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - LIVE_DAYS * 86400,
+    live = [b for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - LIVE_DAYS * 86400,
                                                     Belief.centroid.isnot(None)).all()]
     n_m = 0
     gone = set()
@@ -366,13 +377,14 @@ def merge_close(session, now=None):
     return n_m
 
 
-def constellation(session, now=None, days=14, min_sim=0.6):
+def constellation(session, now=None, days=14, min_sim=None):
     """Shiller's constellations: which live narratives sit close in meaning or hit the same brands in the same weeks.
     → {"nodes": [{id, name, family, stories}], "links": [{a, b, kind: "meaning"|"brands", value}]}"""
     from engine.embed import cos
     now = now or time.time()
-    _, mrg = thresholds(session)
-    live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - days * 86400).all()
+    j, mrg = thresholds(session)
+    min_sim = j - 0.15 if min_sim is None else min_sim       # close in meaning, short of one belief
+    live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - days * 86400).all()
     brands, count = {}, {}
     for bid, br in (session.query(BeliefLink.belief_id, BeliefLink.brand)
                     .filter(BeliefLink.ts >= now - days * 86400, BeliefLink.belief_id.isnot(None)).all()):
@@ -490,7 +502,7 @@ def _emotion(session, ids):
 
 def board(session, days=14, now=None):
     now = now or time.time()
-    bs = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - days * 86400).all()
+    bs = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - days * 86400).all()
     out = [_summary(session, b, now) for b in bs]
     out.sort(key=lambda x: (-x["last_3d"], -x["stories"]))
     read = session.query(func.count(BeliefLink.id)).scalar() or 0
@@ -514,7 +526,7 @@ def board_live(session, now=None, days=14, max_n=12):
             if r:
                 by_b.setdefault(r.id, []).append(sid)
     out = []
-    for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - days * 86400).all():
+    for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - days * 86400).all():
         x = _summary(session, b, now)
         if x["stories"] < 2 and b.id not in by_b:
             continue
@@ -546,7 +558,7 @@ def detail(session, bid, now=None):
     x["carriers"] = [{"sid": l.sid, "title": l.title, "brand": l.brand, "ts": l.ts, "variant": l.variant,
                       "status": status.get(l.sid)} for l in links[:60]]
     try:
-        c = constellation(session, now, days=30, min_sim=0.6)
+        c = constellation(session, now, days=30)
         names = {n["id"]: n["name"] for n in c["nodes"]}
         rel = {}
         for l in c["links"]:
@@ -740,7 +752,7 @@ def consolidate(session, now, ask=None):
     Returns {belief id: [exposed brands]} or None (AI unavailable / over budget → the theme-based fallback is used)."""
     if _budget(now) <= 0:
         return None
-    live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - 30 * 86400).all()
+    live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - 30 * 86400).all()
     if not live:
         return {}
     summ = {b.id: _summary(session, b, now) for b in live}
@@ -791,7 +803,7 @@ def tick(session, now=None, ask=None):
         ai_exposed = None
     tb = _theme_brands(session, now) if ai_exposed is None else {}
     n = 0
-    for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - 14 * 86400).all():
+    for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - 14 * 86400).all():
         s = _summary(session, b, now)
         ep = epidemic(s["per_day_14d"])
         ids = _ids_into(session, b.id)

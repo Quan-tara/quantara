@@ -116,7 +116,7 @@ def run(session=None, now=None, ask=None):
         session = SessionLocal()
     try:
         now = now or time.time()
-        live = session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.last_ts >= now - 30 * 86400).all()
+        live = session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.retired.is_(None), B.Belief.last_ts >= now - 30 * 86400).all()
         recent = {bid for (bid,) in session.query(MeaningTick.belief_id).filter(MeaningTick.ts >= now - READ_EVERY_H * 3600).all()}
         if ask is None:
             from engine.narratives import ask_json as ask

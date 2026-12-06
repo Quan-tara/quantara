@@ -244,8 +244,10 @@ def check(session, now=None, judge="default"):
     done = 0
     for nb in session.query(NarrativeBet).filter(NarrativeBet.status == "OPEN").all():
         links, b = _links(session, nb.belief_id, nb.opened_at, min(now, nb.closes_at))
-        if b is None:
-            _settle(session, nb, None, {"why": "narrative removed"}, now, refund=True)
+        if b is None or b.retired:
+            _settle(session, nb, None, {"why": "narrative removed" if b is None else
+                                        "the narrative was regrouped (its stories now belong to other narratives) — stakes returned"},
+                    now, refund=True)
             done += 1
             continue
         if nb.kind in ("next", "newbrand"):

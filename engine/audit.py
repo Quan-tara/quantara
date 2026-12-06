@@ -29,7 +29,6 @@ PAIRS_N = 30
 PAIR_DAYS = 60
 MIN_PAIRS = 40
 PRECISION = 0.85
-GRID = [round(0.60 + 0.01 * i, 2) for i in range(36)]      # 0.60 … 0.95
 
 KNOWN_PAIRS = [   # (a, b, same belief?) — the answer is fixed; the check fails if matching by meaning disagrees
     ("Food companies use inflation as cover to raise prices more than their costs",
@@ -168,76 +167,97 @@ def check_assign(session, now, ask):
 
 
 def check_pairs(session, now, ask):
-    """Judge PAIRS_N pairs of recent belief sentences spread over the similarity range; store them for calibration."""
+    """Judge PAIRS_N pairs of recent belief sentences, spread over the similarity range around the current line (centred
+    space, engine/belief_space); store them for calibration."""
     from engine.beliefs import BeliefLink
-    from engine.embed import embed, cos
+    from engine.embed import embed
+    from engine import belief_space as BS
     rows = (session.query(BeliefLink.extract).filter(BeliefLink.extract.isnot(None), BeliefLink.ts >= now - 30 * 86400)
-            .order_by(BeliefLink.ts.desc()).limit(150).all())
+            .order_by(BeliefLink.ts.desc()).limit(200).all())
     sents = list(dict.fromkeys(json.loads(e)["belief"] for (e,) in rows))
     if len(sents) < 4:
         return 0, 0, []
     vec = embed(session, sents)
-    sents = [s for s in sents if s in vec]
-    pairs = [(cos(vec[a], vec[b]), a, b) for i, a in enumerate(sents) for b in sents[i + 1:]]
-    bands = {}
-    for p in pairs:
-        if p[0] >= 0.55:
-            bands.setdefault(min(8, int((p[0] - 0.55) / 0.05)), []).append(p)
-    pick = []
-    while len(pick) < PAIRS_N and any(bands.values()):
-        for k in sorted(bands):
-            if bands[k] and len(pick) < PAIRS_N:
-                pick.append(bands[k].pop(random.randrange(len(bands[k]))))
-    if not pick:
+    m = BS.mu(session)
+    cv = {s: BS.centre(vec[s], m) for s in sents if s in vec}
+    sents = list(cv)
+    done = {(a, b) for a, b in session.query(AuditPair.a, AuditPair.b).all()}
+    pairs = [(BS.sim(cv[a], cv[b]), a, b) for i, a in enumerate(sents) for b in sents[i + 1:]
+             if (a[:240], b[:240]) not in done and (b[:240], a[:240]) not in done]
+    if not pairs:
         return 0, 0, []
+    pairs.sort(reverse=True)
+    j, _, _ = BS.line(session)
+    top = pairs[:int(PAIRS_N * 0.4)]                                  # the closest pairs: where same beliefs are
+    rest = pairs[len(top):]
+    mid = [p for p in rest if j - 0.15 <= p[0] < j + 0.15]          # around the line: where the decision is made
+    low = [p for p in rest if p[0] < j - 0.15]
+    pick = list(top)
+    for pool, k in ((mid, int(PAIRS_N * 0.4)), (low, PAIRS_N)):
+        step = max(1, len(pool) // max(1, k))
+        for p in pool[::step][:k]:
+            if len(pick) < PAIRS_N and p not in pick:
+                pick.append(p)
     res = ask("For each pair, do the two sentences state the SAME belief (the same claim people retell, maybe in other words)?\n"
               + "\n".join(f'{i + 1}. "{a[:200]}" | "{b[:200]}"' for i, (_, a, b) in enumerate(pick))
               + '\nAnswer JSON only: {"same": [numbers of the pairs that are the same belief]}', max_tokens=300)
     if not isinstance(res, dict):
         return 0, 0, []
     yes = _ids(res, "same")
-    for i, (sim, a, b) in enumerate(pick):
-        session.add(AuditPair(ts=now, sim=round(sim, 4), same=1 if i + 1 in yes else 0, a=a[:240], b=b[:240]))
+    for i, (x, a, b) in enumerate(pick):
+        session.add(AuditPair(ts=now, sim=round(x, 4), same=1 if i + 1 in yes else 0, a=a[:240], b=b[:240]))
     session.flush()
-    from engine.beliefs import thresholds
-    j, _ = thresholds(session)
-    agree = sum(1 for i, (sim, _a, _b) in enumerate(pick) if (sim >= j) == (i + 1 in yes))
-    bad = [{"a": a[:120], "b": b[:120], "sim": round(sim, 3), "judge_same": i + 1 in yes}
-           for i, (sim, a, b) in enumerate(pick) if (sim >= j) != (i + 1 in yes)]
+    agree = sum(1 for i, (x, _a, _b) in enumerate(pick) if (x >= j) == (i + 1 in yes))
+    bad = [{"a": a[:120], "b": b[:120], "sim": round(x, 3), "judge_same": i + 1 in yes}
+           for i, (x, a, b) in enumerate(pick) if (x >= j) != (i + 1 in yes)]
     return len(pick), agree, bad
 
 
 def check_known(session, now):
-    from engine.embed import embed, cos
-    from engine.beliefs import thresholds
-    vec = embed(session, [x for a, b, _ in KNOWN_PAIRS for x in (a, b)])
-    j, _ = thresholds(session)
+    """The known pairs in the current space against the current line. While the line comes from the known pairs
+    themselves, only the same-belief pairs are a real test (the different ones sit below it by construction)."""
+    from engine import belief_space as BS
+    j, _, how = BS.line(session)
     n = agree = 0
     bad = []
-    for a, b, same in KNOWN_PAIRS:
-        if a not in vec or b not in vec:
-            continue
-        sim = cos(vec[a], vec[b])
+    for (x, same), (a, b, _s) in zip(BS.known_sims(session), KNOWN_PAIRS):
         n += 1
-        if (sim >= j) == same:
+        if (x >= j) == same:
             agree += 1
         else:
-            bad.append({"a": a[:100], "b": b[:100], "sim": round(sim, 3), "should_be_same": same})
+            bad.append({"a": a[:100], "b": b[:100], "sim": round(x, 3), "should_be_same": same, "line": j, "line_from": how})
     return n, agree, bad
 
 
 def calibrated_join(session, now=None):
     """The lowest similarity at which pairs the second model calls 'same belief' are at least PRECISION of the pairs
-    above it (with 10+ pairs there). None until MIN_PAIRS pairs are judged."""
+    above it (with 10+ pairs there), in the CURRENT space: similarities are measured again from the sentences, so a new
+    space never mixes with old numbers. None until MIN_PAIRS pairs are judged."""
+    from engine.embed import embed
+    from engine import belief_space as BS
     now = now or time.time()
-    rows = session.query(AuditPair.sim, AuditPair.same).filter(AuditPair.ts >= now - PAIR_DAYS * 86400).all()
+    rows = session.query(AuditPair.a, AuditPair.b, AuditPair.same).filter(AuditPair.ts >= now - PAIR_DAYS * 86400).all()
     if len(rows) < MIN_PAIRS:
         return None
-    for t in GRID:
-        above = [s for sim, s in rows if sim >= t]
-        if len(above) >= 10 and sum(above) / len(above) >= PRECISION:
-            return t
-    return GRID[-1]
+    key = (len(rows), BS.row(session).version)
+    if _cal.get("key") == key:
+        return _cal["j"]
+    vec = embed(session, list({x for a, b, _ in rows for x in (a, b)}))
+    m = BS.mu(session)
+    pts = sorted(((BS.sim(BS.centre(vec[a], m), BS.centre(vec[b], m)), s) for a, b, s in rows if a in vec and b in vec),
+                 reverse=True)
+    best = None
+    above, same = 0, 0
+    for x, s in pts:                                   # walk down from the top: the lowest line that keeps precision
+        above += 1
+        same += s
+        if above >= 10 and same / above >= PRECISION:
+            best = x
+    _cal.update(key=key, j=None if best is None else round(best, 4))
+    return _cal["j"]
+
+
+_cal = {}
 
 
 # ───────────────────────────── running and reporting ─────────────────────────────
@@ -256,7 +276,8 @@ def run(session, now=None, ask=None, force=False):
     if ask is not judge or configured():
         jobs = [("relevance", lambda: check_relevance(session, now, ask)), ("assign", lambda: check_assign(session, now, ask)),
                 ("pairs", lambda: check_pairs(session, now, ask)), ("meaning", lambda: _meaning(session, now, ask)),
-                ("stream", lambda: _stream_recall(session, now, ask))] + jobs
+                ("stream", lambda: _stream_recall(session, now, ask)),
+                ("news", lambda: _stream_recall(session, now, ask, "news"))] + jobs
     for kind, fn in jobs:
         try:
             n, agree, bad = fn()
@@ -279,7 +300,16 @@ LABEL = {"relevance": "Posts kept as 'about the story' — second model agrees",
          "known": "Known belief pairs with fixed answers — passed",
          "meaning": "7-dimension readings (emotions, mockery, action…) — second model within 0.2",
          "communities": "Planted test map (4 known groups) — accounts put back in their own group",
-         "stream": "Bluesky food posts kept out of all food posts in the stream (estimated by the second model) — recall"}
+         "stream": "Bluesky food posts kept out of all food posts in the stream (estimated by the second model) — recall",
+         "news": "Food & drink news kept out of all such articles read (estimated by the second model) — recall"}
+
+
+def _space(session, now):
+    try:
+        from engine.belief_space import status
+        return status(session, now)
+    except Exception as e:
+        return {"error": str(e)[:120]}
 
 
 def report(session, now=None, days=30):
@@ -298,7 +328,8 @@ def report(session, now=None, days=30):
     n_pairs = session.query(AuditPair).filter(AuditPair.ts >= now - PAIR_DAYS * 86400).count()
     return {"checks": out, "join_threshold": j, "merge_threshold": m,
             "threshold_source": "calibrated from the second model" if calibrated_join(session, now) else
-                                f"default until {MIN_PAIRS} pairs are judged ({n_pairs} so far)",
+                                f"just above every known-different pair until {MIN_PAIRS} pairs are judged ({n_pairs} so far)",
+            "narratives": _space(session, now),
             "second_model": os.getenv("AUDIT_MODEL", "llama-3.3-70b-versatile") if configured() else "not configured (GROQ_API_KEY)",
             "embeddings": es(), "last_error": _state["last_error"],
             "note": "A second, independent AI model re-judges a daily sample of what the site decided. A falling rate says "

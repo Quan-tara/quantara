@@ -175,7 +175,7 @@ def run(session=None, now=None, ask=None):
         session = SessionLocal()
     try:
         now = now or time.time()
-        live = (session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.last_ts >= now - 30 * 86400)
+        live = (session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.retired.is_(None), B.Belief.last_ts >= now - 30 * 86400)
                 .order_by(B.Belief.last_ts.desc()).all())
         if not live:
             return 0
@@ -252,7 +252,7 @@ def _daily(session, now, days):
     """{narrative id: [new carriers per day]} over the last `days` days (merged narratives folded in, duplicates once)."""
     from engine import beliefs as B
     from engine.network import _norm_title
-    live = session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.last_ts >= now - days * 86400).all()
+    live = session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.retired.is_(None), B.Belief.last_ts >= now - days * 86400).all()
     out = {}
     for b in live:
         ids = B._ids_into(session, b.id)

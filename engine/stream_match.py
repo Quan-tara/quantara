@@ -92,7 +92,7 @@ def centroids(session, now):
     import numpy as np
     from engine import beliefs as B, stream as ST
     out = {}
-    for b in session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.last_ts >= now - 30 * 86400).all():
+    for b in session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.retired.is_(None), B.Belief.last_ts >= now - 30 * 86400).all():
         ids = B._ids_into(session, b.id)
         sents = [b.claim]
         for (e,) in session.query(B.BeliefLink.extract).filter(B.BeliefLink.belief_id.in_(ids), B.BeliefLink.extract.isnot(None)).limit(60).all():

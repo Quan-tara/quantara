@@ -90,6 +90,12 @@ def run(session=None, now=None, lookup=None):
                                                 "engagement": [r.eng for r in rows if r.handle]}, now, lookup=lookup)
             except Exception as e:
                 print(f"⚠️ celebrity {bid}: {e}")
+        try:                                          # famous people named in the narratives' headlines (once a day)
+            from engine.celebrity import headlines
+            headlines(session, now)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ celebrity headlines: {e}")
         session.query(NarrativePost).filter(NarrativePost.seen_ts < now - KEEP_DAYS * 86400, NarrativePost.about == 0,
                                             NarrativePost.sim.is_(None)).delete()
         session.commit()

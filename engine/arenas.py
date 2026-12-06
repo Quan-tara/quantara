@@ -381,9 +381,18 @@ def names_in(title):
 
 def same_brand_story(a, b):
     """Brand stories are about a company: same named company + the same kind of trouble
-    (or no kind detected) → same story. Otherwise fall back to the word-overlap rule."""
+    (or no kind detected) → same story. Otherwise fall back to the word-overlap rule.
+    6 Dec 2026: when both headlines have a meaning vector (engine/news_feed), MEANING decides: the same news event by
+    the similarity line the second model set — the word rules below are only for headlines without one."""
     if ni._brand_clash(a, b):                     # different brands are never one story
         return False
+    try:
+        from engine.news_feed import same_story
+        by_meaning = same_story(a, b)
+    except Exception:
+        by_meaning = None
+    if by_meaning is not None:
+        return by_meaning
     na, nb = a.get("names") or set(), b.get("names") or set()
     if na & nb:
         # "backlash" is a reaction, not a subject — it never separates two articles
@@ -458,6 +467,20 @@ def collect_arena(name, profile):
     from engine.story_listing import update_listings
     articles, stats = ni.pull_rss_articles(profile)
     if name == "everyday":
+        try:                                             # 6 Dec 2026: every article read, kept by meaning (engine/news_feed)
+            from db.database import SessionLocal as _SL
+            from engine import news_feed as NF
+            _s = _SL()
+            try:
+                if NF.ready(_s):
+                    have = {(a["title"].lower(), a["source"].lower()) for a in articles}
+                    more = [a for a in NF.articles(_s) if (a["title"].lower(), a["source"].lower()) not in have]
+                    articles += more
+                    stats["every_article"] = len(more)
+            finally:
+                _s.close()
+        except Exception as e:
+            print(f"⚠️ [everyday] every-article news: {e}")
         from engine.everyday import pull_trending
         seen = {(a["title"].lower(), a["source"].lower()) for a in articles}
         trending, tstats = pull_trending(seen)
@@ -575,7 +598,9 @@ def collect_all_arenas():
         print(f"❌ narrative behaviour/history error: {e}")
     # 6 Dec 2026 (step 3): one gated collector of narrative posts replaces the emotion search; meaning (7 dimensions)
     # and the community map read only the posts it kept
-    for _label, _mod in (("stream classifier", "engine.stream_model"), ("narrative posts", "engine.narrative_posts"),
+    for _label, _mod in (("every article", "engine.news_feed"), ("narrative line", "engine.belief_space"),
+                         ("stream classifier", "engine.stream_model"),
+                         ("narrative posts", "engine.narrative_posts"),
                          ("meaning", "engine.meaning"), ("community map", "engine.communities")):
         try:
             import importlib

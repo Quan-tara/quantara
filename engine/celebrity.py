@@ -73,8 +73,9 @@ def record_narrative(session, belief_id, res, now, lookup=None):
     return r
 
 
-_HEAD = """Do these news headlines about US food & drink companies name a FAMOUS person — a celebrity, athlete, musician,
-influencer or politician (not a company executive, not an ordinary customer or worker)? List the famous names, or none.
+_HEAD = """Do these news headlines about US food & drink companies name a FAMOUS REAL PERSON — a celebrity, athlete, musician,
+influencer or politician (not a company executive, not an ordinary customer or worker, and never a cartoon character, mascot,
+movie character or brand character such as Snoopy or Ronald McDonald)? List the famous real people, or none.
 {items}
 Answer JSON only: {{"famous": {{"<n>": ["Name"]}}}}"""
 
@@ -85,7 +86,7 @@ def headlines(session, now, ask=None):
     last = session.query(CelebTick.ts).filter(CelebTick.kind == "headlines").order_by(CelebTick.ts.desc()).first()
     if last and now - last[0] < HEADLINE_EVERY_H * 3600 - 300:
         return 0
-    live = session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.last_ts >= now - 14 * 86400).all()
+    live = session.query(B.Belief).filter(B.Belief.merged_into.is_(None), B.Belief.retired.is_(None), B.Belief.last_ts >= now - 14 * 86400).all()
     items, idx = [], {}
     for b in live:
         ids = B._ids_into(session, b.id)

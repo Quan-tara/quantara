@@ -809,6 +809,7 @@ EVERYDAY_FEEDS += C.WIDE_FEEDS                  # 23 Nov 2026: more food searche
 
 EVERYDAY_PROFILE = {
     "name": "everyday",
+    "meaning": True,                    # 6 Dec 2026: English headlines are kept by meaning once the news classifier is trained
     "feeds": EVERYDAY_FEEDS,
     "relevant": _everyday_relevant,
     "tokens": _everyday_tokens,

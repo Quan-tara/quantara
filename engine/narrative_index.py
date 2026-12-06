@@ -454,11 +454,26 @@ _FEED_LAST = {}          # feed url → (ts, content) of the last good fetch
 FEED_REUSE_H = 3
 
 
+def _english_title(title):
+    try:
+        from engine.everyday import english_only
+        return english_only(title)
+    except Exception:
+        return True
+
+
 def pull_rss_articles(profile=None):
     """Returns (relevant_articles, stats). `profile`: an arena's feeds and word lists
     (engine/arenas.py); default = food, which feeds the FSNI."""
     pr = profile or FOOD_PROFILE
     feeds = pr["feeds"]
+    meaning = False
+    if pr.get("meaning"):                        # 6 Dec 2026: the news classifier decides (engine/news_feed), once trained
+        try:
+            from engine.news_feed import ready
+            meaning = ready()
+        except Exception:
+            meaning = False
     now = time.time()
     cutoff = now - ARTICLE_WINDOW_H * 3600
     articles, seen_titles = [], set()
@@ -517,8 +532,8 @@ def pull_rss_articles(profile=None):
 
                 summary = re.sub(r"<[^>]+>", " ", e.get("summary", "") or "")
                 text = (title + " " + summary).lower()
-                if not pr["relevant"](text, title):
-                    continue
+                if not (meaning and _english_title(title)) and not pr["relevant"](text, title):
+                    continue                    # 6 Dec 2026: with meaning on, English headlines are judged by meaning below
                 if far_outlet(src, src_href):
                     continue
 
@@ -541,7 +556,11 @@ def pull_rss_articles(profile=None):
         except Exception as ex:
             print(f"⚠️ Feed error {short}: {ex}")
 
-    print(f"📰 [{pr['name']}] {ok_feeds}/{len(feeds)} feeds OK | {len(articles)} relevant / {total} total articles")
+    if meaning:
+        from engine.news_feed import meaning_gate
+        articles = meaning_gate(articles)
+    print(f"📰 [{pr['name']}] {ok_feeds}/{len(feeds)} feeds OK | {len(articles)} relevant / {total} total articles"
+          + (" (by meaning)" if meaning else ""))
     return articles, {"feeds_ok": ok_feeds, "feeds_total": len(feeds),
                       "articles_total": total, "articles_relevant": len(articles)}
 
@@ -661,7 +680,13 @@ def group_stories(articles, same=None):
         else:
             tier, tier_label = "t3", "WATCH"
         recent_12h = sum(1 for x in m if x["ts"] >= time.time() - 12 * 3600)
+        try:                                       # 6 Dec 2026: the story's meaning (mean of its headlines), if read
+            from engine.news_feed import story_vec
+            svec = story_vec(m)
+        except Exception:
+            svec = None
         out.append({
+            "vec":        svec,
             "tokens":     sorted(set().union(*(x["tokens"] for x in m))),
             "hazards":    sorted(set().union(*(x["hazards"] for x in m))),
             "recent_12h": recent_12h,
@@ -840,6 +865,15 @@ def assign_story_ids(stories, session, now=None, arena="food"):
         print(f"⚠️ listed-story matching skipped: {e}")
     prev_t = _load_story_index(session, before_ts=now - TREND_HOURS * 3600, arena=arena)
     prev_sets = [{**p, "tokens": set(p.get("tokens") or []), "hazards": set(p.get("hazards") or [])} for p in prev]
+    try:                                           # 6 Dec 2026: the same story over time by meaning, when both were read
+        import numpy as _np
+        from engine.stream import unpack as _unpack
+        from engine.news_feed import same_line as _same_line
+        for p in prev_sets:
+            p["_v"] = _unpack(p["vec"]) if p.get("vec") else None
+        _line_t = _same_line(session)[0] - 0.05     # a story's headlines drift a little as it grows
+    except Exception:
+        _np, _line_t = None, None
     then = {p["sid"]: p.get("score") for p in prev_t if p.get("sid")}
     used = set()
     for s in stories:
@@ -847,8 +881,16 @@ def assign_story_ids(stories, session, now=None, arena="food"):
     for s in sorted(stories, key=lambda x: x["story_score"], reverse=True):
         me = {"tokens": set(s["tokens"]), "hazards": set(s["hazards"])}
         best, best_j = None, 0.0
+        sv = s.get("vec")
         for p in prev_sets:
-            if p["sid"] in used or not _same_story_over_time(me, p):
+            if p["sid"] in used:
+                continue
+            msim = None
+            if _np is not None and sv is not None and p.get("_v") is not None:
+                msim = float(_np.dot(_np.asarray(sv), p["_v"]))
+                if msim < _line_t:
+                    continue                          # both read by meaning: meaning decides, words do not
+            elif not _same_story_over_time(me, p):
                 continue
             pc, mc = (p.get("company") or "").lower(), (s.get("company") or "").lower()
             if pc and mc and pc != mc:                    # a story never changes brand
@@ -858,8 +900,8 @@ def assign_story_ids(stories, session, now=None, arena="food"):
                 continue
             shared = len(me["tokens"] & p["tokens"])
             # most shared words wins (so when two stories merge, the bigger one keeps its
-            # id); ties go to the one whose words are most fully covered
-            j = shared + shared / max(1, len(p["tokens"]))
+            # id); ties go to the one whose words are most fully covered. By meaning: the closest wins.
+            j = (100 + msim) if msim is not None else shared + shared / max(1, len(p["tokens"]))
             if j > best_j:
                 best, best_j = p, j
         if best:
@@ -925,7 +967,18 @@ def compact_story_index(stories):
              "sector": s.get("sector"), "trending": s.get("trending"),
              "closes_at": s.get("closes_at"),
              "spread_r": s.get("spread_r"),
-             "tokens": s["tokens"][:40], "hazards": s["hazards"]} for s in top]
+             "tokens": s["tokens"][:40], "hazards": s["hazards"],
+             "vec": _pack_vec(s.get("vec"))} for s in top]
+
+
+def _pack_vec(v):
+    if v is None:
+        return None
+    try:
+        from engine.stream import pack
+        return pack(v)
+    except Exception:
+        return None
 
 
 # ─────────────────────────────────────────────

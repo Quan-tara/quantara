@@ -529,6 +529,11 @@ def update_listings(stories, session, now=None, arena="food"):
         except Exception as e:
             session.rollback()
             print(f"⚠️ viral retire error: {e}")
+        try:                                      # 6 Dec 2026: US only — a story read as being about another country
+            retire_foreign(session, now)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ foreign story retire error: {e}")
 
     if rules.get("bet") == "tip":
         try:                                      # phase 2: timelines + company responses (recorded only)
@@ -707,6 +712,27 @@ def retire_viral(session, now):
     if n_done:
         session.flush()
         print(f"🧹 {n_done} \"Will it go viral?\" stor{'y' if n_done == 1 else 'ies'} closed, stakes returned")
+    return n_done
+
+
+def retire_foreign(session, now):
+    """A listed story the narrative reader read as being about another country (engine/beliefs: us = 0) closes with all
+    stakes returned — Quantara covers the US only."""
+    from engine.beliefs import BeliefLink
+    foreign = {sid for (sid,) in session.query(BeliefLink.sid).filter(BeliefLink.us == 0).all()}
+    if not foreign:
+        return 0
+    n_done = 0
+    for n in session.query(Narrative).filter(Narrative.status == "LISTED", Narrative.sid.in_(list(foreign))).all():
+        snap = json.loads(n.snapshot or "{}")
+        n.status, n.closed_at = "DELISTED", now
+        snap["delisted"] = {"at": now, "why": "the story is about another country — Quantara covers the US only"}
+        n.snapshot = json.dumps(snap)
+        _settle(session, n.sid, refund=True)
+        n_done += 1
+    if n_done:
+        session.flush()
+        print(f"🧹 {n_done} stor{'y' if n_done == 1 else 'ies'} about another country closed, stakes returned")
     return n_done
 
 

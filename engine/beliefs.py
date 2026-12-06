@@ -42,7 +42,9 @@ BATCH = 20
 DAILY_CALLS = 40
 MAX_CALLS_PER_RUN = 3
 LIVE_DAYS = 30
-PROMPT_V = 4          # 3 = extracted + assigned by meaning (6 Dec 2026); 4 = + stance: spreads or corrects the belief
+PROMPT_V = 5          # 3 = extracted + assigned by meaning (6 Dec 2026); 4 = + stance: spreads or corrects the belief;
+                      # 5 = + is it about the US at all (an English-language Turkish story about bag fees sat in a narrative)
+REREAD_BATCHES_RUN = 3   # older stories read again per run (each batch one AI call, within the day's budget)
 REREAD_DAYS = 45      # stories read with an older prompt in this window are read once more with the current one
 REREAD_KEEP = 10      # …only while at least this many of the day's AI calls are left for new stories
 RESET_BELOW = 2       # links read with a prompt older than this are read again (once); v2 AI-matched links are kept
@@ -81,7 +83,8 @@ class BeliefLink(Base):
     variant   = Column(String(140), nullable=True)
     v         = Column(Integer, nullable=True)
     extract   = Column(Text, nullable=True)        # JSON: the belief this headline carries {belief, name, action, family}
-    url       = Column(String(400), nullable=True)  # the article (6 Dec 2026: a story that was never listed still links to it)
+    url       = Column(String(400), nullable=True)
+    us        = Column(Integer, nullable=True)      # 1 = about the US, 0 = another country (no narrative), None = not asked yet  # the article (6 Dec 2026: a story that was never listed still links to it)
     assigned  = Column(Integer, nullable=True)     # 1 = matched by meaning (or carries none); None + extract = waiting
     sim       = Column(Float, nullable=True)       # similarity to its narrative's centre when it joined
 
@@ -109,6 +112,9 @@ Headlines:
 {heads}
 
 For each headline:
+- us: true if the story is about the United States — a US company, US shoppers, a US place, US prices or US rules; false if
+  it is about another country (Turkey, the UK, Finland, India…), even when written in English. A story with us false carries
+  no narrative.
 - carries: false for store hours, recipes, deals, menu news, plain business news, and ROUTINE recall or outbreak notices that only
   report a product, a pathogen or an allergen. A recall or outbreak carries a narrative only when the headline frames a belief about
   who is to blame or what it says about the system (e.g. "regulators let unsafe meat through", "big brands hide problems").
@@ -122,7 +128,7 @@ For each headline:
   variant: the new twist this headline adds (max 10 words), or "".
   stance: "spreads" if the headline tells or supports the belief; "corrects" if it debunks, fact-checks, disproves or denies it
           (then belief is the claim being corrected, written as its believers retell it — NOT "people spread false claims").
-Answer JSON only: {{"items": [{{"id": 1, "carries": true, "belief": "", "name": "", "action": "", "family": "", "variant": "", "stance": "spreads"}}, {{"id": 2, "carries": false}}]}}"""
+Answer JSON only: {{"items": [{{"id": 1, "us": true, "carries": true, "belief": "", "name": "", "action": "", "family": "", "variant": "", "stance": "spreads"}}, {{"id": 2, "us": true, "carries": false}}, {{"id": 3, "us": false, "carries": false}}]}}"""
 
 
 def _reset_if_old(session):
@@ -219,7 +225,8 @@ def record(session, rows, now=None, ask=None):
                                    brand=(r.get("company") or "").replace("’", "'")[:80] or None, title=r["title"][:240],
                                    weight=round(float(r.get("weighted") or 0), 2),
                                    variant=(str(x.get("variant") or "").strip()[:140] or None) if belief else None,
-                                   v=PROMPT_V, extract=ext, assigned=None if ext else 1, url=(r.get("url") or "")[:400] or None))
+                                   v=PROMPT_V, extract=ext, assigned=None if ext else 1, url=(r.get("url") or "")[:400] or None,
+                                   us=0 if x.get("us") is False else 1))
             done += 1
         session.flush()
     if done:
@@ -247,6 +254,8 @@ def record(session, rows, now=None, ask=None):
 
 def _extract_of(x, families):
     """The AI's item → the stored extract (JSON) or None when the headline carries no belief."""
+    if x.get("us") is False:
+        return None                                   # not about the US: no narrative here
     belief = str(x.get("belief") or "").strip()[:240] if x.get("carries") else ""
     if not belief:
         return None
@@ -283,61 +292,70 @@ def reread(session, now=None, ask=None):
         against it (engine/impact, Shiller #5).
     After a batch the narratives are grouped again by meaning (same ids where most stories stay). → how many were read."""
     now = now or time.time()
-    if _budget(now) < REREAD_KEEP:
-        return 0
-    batch = (session.query(BeliefLink).filter((BeliefLink.v.is_(None)) | (BeliefLink.v < PROMPT_V),
-                                              BeliefLink.ts >= now - REREAD_DAYS * 86400)
-             .order_by(BeliefLink.ts.desc()).limit(BATCH).all())
-    if not batch:
-        return 0
     if ask is None:
         from engine.narratives import ask_json as ask
     from engine.storydna import FAMILIES
-    _calls["n"] += 1
-    try:
-        res = ask(_PROMPT.format(heads="\n".join(f'{i + 1}. [{l.brand or "?"}] {(l.title or "")[:200]}' for i, l in enumerate(batch))),
-                  max_tokens=150 + 100 * len(batch))
-    except Exception:
-        res = None
-    items = {}
-    for x in (res or {}).get("items") or []:
+    moved = changed = foreign = read = 0
+    for _ in range(REREAD_BATCHES_RUN):
+        if _budget(now) < REREAD_KEEP:
+            break
+        batch = (session.query(BeliefLink).filter((BeliefLink.v.is_(None)) | (BeliefLink.v < PROMPT_V),
+                                                  BeliefLink.ts >= now - REREAD_DAYS * 86400)
+                 .order_by(BeliefLink.ts.desc()).limit(BATCH).all())
+        if not batch:
+            break
+        _calls["n"] += 1
         try:
-            items[int(x.get("id"))] = x
+            res = ask(_PROMPT.format(heads="\n".join(f'{i + 1}. [{l.brand or "?"}] {(l.title or "")[:200]}' for i, l in enumerate(batch))),
+                      max_tokens=150 + 100 * len(batch))
         except Exception:
-            continue
-    if not items:
-        try:
-            from engine.narratives import _ask_state
-            _reread["last"] = f"the AI gave no usable answer ({_ask_state.get('last_error') or '?'}) — tried again next run"
-        except Exception:
-            pass
-        return 0
-    _reread["last"] = None
-    moved = changed = 0
-    for i, l in enumerate(batch):
-        x = items.get(i + 1)
-        if not isinstance(x, dict):
-            continue
-        old_v, l.v = l.v, PROMPT_V
-        ext = _extract_of(x, FAMILIES)
-        if ext and json.loads(ext)["stance"] == "corrects":
-            l.extract, l.belief_id, l.assigned, l.sim = ext, None, None, None    # placed again by assign(), as a correction
-            moved += 1
-        elif (old_v or 0) < 3:                          # no belief sentence before: take the one just read
-            if ext:
-                l.extract = ext
-                l.variant = l.variant or (str(x.get("variant") or "").strip()[:140] or None)
-                if l.belief_id is None:
-                    l.assigned = None                      # read as carrying none before: placed by meaning now
-            else:
-                l.extract, l.belief_id, l.assigned = None, None, 1      # carries no belief after all
-            changed += 1
-    session.commit()
+            res = None
+        items = {}
+        for x in (res or {}).get("items") or []:
+            try:
+                items[int(x.get("id"))] = x
+            except Exception:
+                continue
+        if not items:
+            try:
+                from engine.narratives import _ask_state
+                _reread["last"] = f"the AI gave no usable answer ({_ask_state.get('last_error') or '?'}) — tried again next run"
+            except Exception:
+                pass
+            break
+        _reread["last"] = None
+        for i, l in enumerate(batch):
+            x = items.get(i + 1)
+            if not isinstance(x, dict):
+                continue
+            read += 1
+            old_v, l.v = l.v, PROMPT_V
+            l.us = 0 if x.get("us") is False else 1
+            ext = _extract_of(x, FAMILIES)
+            if not l.us:                                     # another country: out of every narrative
+                if l.belief_id is not None or l.extract:
+                    foreign += 1
+                l.extract, l.belief_id, l.assigned, l.sim = None, None, 1, None
+            elif ext and json.loads(ext)["stance"] == "corrects":
+                l.extract, l.belief_id, l.assigned, l.sim = ext, None, None, None    # placed again by assign(), as a correction
+                moved += 1
+            elif (old_v or 0) < 3:                          # no belief sentence before: take the one just read
+                if ext:
+                    l.extract = ext
+                    l.variant = l.variant or (str(x.get("variant") or "").strip()[:140] or None)
+                    if l.belief_id is None:
+                        l.assigned = None                      # read as carrying none before: placed by meaning now
+                else:
+                    l.extract, l.belief_id, l.assigned = None, None, 1      # carries no belief after all
+                changed += 1
+        session.commit()
+    if foreign:
+        print(f"💭 narratives: {foreign} stor{'y' if foreign == 1 else 'ies'} about another country taken out")
     if moved:
         print(f"💭 narratives: {moved} stor{'y' if moved == 1 else 'ies'} turned out to correct a belief, not spread it")
     if changed:
         print(f"💭 narratives: {changed} older stor{'y' if changed == 1 else 'ies'} read for their belief sentence")
-    if moved or changed:
+    if moved or changed or foreign:
         try:
             from engine.belief_space import regroup, measure_mu
             assign(session, now)
@@ -347,7 +365,7 @@ def reread(session, now=None, ask=None):
         except Exception as e:
             session.rollback()
             print(f"⚠️ narratives regroup after re-read: {e}")
-    return len(batch)
+    return read
 
 
 def place_corrections(session, now=None, links=None):

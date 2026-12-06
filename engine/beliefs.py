@@ -499,6 +499,70 @@ def board(session, days=14, now=None):
             "calls_today": _calls["n"] if _calls["day"] == time.strftime("%Y-%m-%d", time.gmtime(now)) else 0}
 
 
+def board_live(session, now=None, days=14, max_n=12):
+    """Narratives for the board (framework step 2): the live ones, most active first, each with the sids of its stories
+    that are on the board now, so the page can nest their bets under it. A narrative shows when it has 2+ stories in
+    the window or carries a listed story. Read-only: nothing here changes bets or scores."""
+    from db.models import Narrative
+    now = now or time.time()
+    listed = {sid for (sid,) in session.query(Narrative.sid).filter(Narrative.status == "LISTED").all()}
+    by_b = {}
+    if listed:
+        for sid, bid in session.query(BeliefLink.sid, BeliefLink.belief_id).filter(BeliefLink.sid.in_(list(listed)),
+                                                                                    BeliefLink.belief_id.isnot(None)).all():
+            r = _resolve(session, bid)
+            if r:
+                by_b.setdefault(r.id, []).append(sid)
+    out = []
+    for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - days * 86400).all():
+        x = _summary(session, b, now)
+        if x["stories"] < 2 and b.id not in by_b:
+            continue
+        ep = x["epidemic"]
+        out.append({k: x[k] for k in ("id", "name", "claim", "action", "family_label", "stories", "last_3d", "prev_3d",
+                                      "trend", "brands", "brand_count", "exposed", "per_day_14d")}
+                   | {"phase": ep.get("phase"), "r": ep.get("r"), "doubling_days": ep.get("doubling_days"),
+                      "half_life_days": ep.get("half_life_days"), "listed_sids": by_b.get(b.id, []),
+                      "emotion": (x.get("emotion") or {}).get("now") if isinstance(x.get("emotion"), dict) else None,
+                      "latest": x["carriers"][:3]})
+    rank = {"spreading": 0, "steady": 1, "fading": 2, "dormant": 3}
+    out.sort(key=lambda n: (not n["listed_sids"], rank.get(n["phase"], 4), -n["last_3d"], -n["stories"]))
+    return {"narratives": out[:max_n], "now": now, "more": max(0, len(out) - max_n)}
+
+
+def detail(session, bid, now=None):
+    """Everything the narrative page shows: the summary, its stories, and the narratives linked to it."""
+    now = now or time.time()
+    b = _resolve(session, int(bid))
+    if not b:
+        raise LookupError("Narrative not found")
+    x = _summary(session, b, now)
+    ids = _ids_into(session, b.id)
+    links = _dedupe(session.query(BeliefLink.sid, BeliefLink.ts, BeliefLink.brand, BeliefLink.title, BeliefLink.variant,
+                                  BeliefLink.weight).filter(BeliefLink.belief_id.in_(ids)).order_by(BeliefLink.ts.desc()).all())
+    from db.models import Narrative
+    sids = [l.sid for l in links]
+    status = dict(session.query(Narrative.sid, Narrative.status).filter(Narrative.sid.in_(sids)).all()) if sids else {}
+    x["carriers"] = [{"sid": l.sid, "title": l.title, "brand": l.brand, "ts": l.ts, "variant": l.variant,
+                      "status": status.get(l.sid)} for l in links[:60]]
+    try:
+        c = constellation(session, now, days=30, min_sim=0.6)
+        names = {n["id"]: n["name"] for n in c["nodes"]}
+        rel = {}
+        for l in c["links"]:
+            if b.id in (l["a"], l["b"]):
+                o = l["b"] if l["a"] == b.id else l["a"]
+                r = rel.setdefault(o, {"id": o, "name": names.get(o), "meaning": None, "brands": []})
+                if l["kind"] == "meaning":
+                    r["meaning"] = l["value"]
+                else:
+                    r["brands"] = l.get("brands", [])
+        x["related"] = sorted(rel.values(), key=lambda r: -(r["meaning"] or 0) - 0.05 * len(r["brands"]))[:8]
+    except Exception:
+        x["related"] = []
+    return x
+
+
 def for_story(session, sid, now=None):
     now = now or time.time()
     l = session.query(BeliefLink).filter(BeliefLink.sid == sid[:16]).first()

@@ -39,7 +39,7 @@ from sqlalchemy import Column, Float, Integer, String, Text, func
 from db.database import Base
 
 BATCH = 20
-DAILY_CALLS = 40
+DAILY_CALLS = 150     # 6 Dec 2026: was 40 — re-reading every story after a prompt change ran out of calls mid-evening
 MAX_CALLS_PER_RUN = 3
 LIVE_DAYS = 30
 PROMPT_V = 5          # 3 = extracted + assigned by meaning (6 Dec 2026); 4 = + stance: spreads or corrects the belief;
@@ -280,7 +280,10 @@ def reread_status(session, now=None):
     now = now or time.time()
     left = session.query(BeliefLink.id).filter((BeliefLink.v.is_(None)) | (BeliefLink.v < PROMPT_V),
                                                BeliefLink.ts >= now - REREAD_DAYS * 86400).count()
-    return {"older_stories_left": left, "last_problem": _reread["last"]}
+    calls = _calls["n"] if _calls["day"] == time.strftime("%Y-%m-%d", time.gmtime(now)) else 0
+    waiting = left and DAILY_CALLS - calls < REREAD_KEEP
+    return {"older_stories_left": left, "ai_calls_today": calls, "of": DAILY_CALLS,
+            "last_problem": _reread["last"] or ("waiting for tomorrow's AI calls (the day's share is used up)" if waiting else None)}
 
 
 def reread(session, now=None, ask=None):

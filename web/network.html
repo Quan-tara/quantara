@@ -99,7 +99,7 @@ const NODES = new Map();              // id → persistent node object (keeps it
 let LINKS = [];
 
 const sim = d3.forceSimulation().alphaDecay(0.03).velocityDecay(0.4).alphaTarget(0.012)   // never fully still: it breathes
-  .force("link", d3.forceLink().id(d => d.id).distance(l => l.kind === "theme" ? 85 : l.kind === "co" ? 70 : 38)
+  .force("link", d3.forceLink().id(d => d.id).distance(l => l.kind === "theme" ? 85 : l.kind === "co" || l.kind === "related" ? 70 : 38)
                                                 .strength(l => l.kind === "theme" ? 0.3 : 0.55))
   .force("charge", d3.forceManyBody().strength(d => d.kind === "theme" ? -520 : d.kind === "brand" || d.kind === "belief" ? -170 : -45))
   .force("x", d3.forceX(d => d.hx ?? W() / 2).strength(d => d.kind === "theme" ? 0.12 : 0.02))
@@ -176,13 +176,13 @@ function render(i, dur) {
   sim.nodes(vis); sim.force("link").links(links); sim.alpha(Math.max(sim.alpha(), 0.35)).restart();
 
   const lw = l => { const a = l.s, b = l.d, t = Math.max(a.on ? a.t : 0, b.kind === "theme" ? 0 : b.on ? b.t : 0);
-                    return l.kind === "co" ? 2 : 1.2 + 3 * clamp(t); };
-  const lo = l => (l.s.on && (l.d.on || l.d.kind === "theme")) ? (l.kind === "co" ? 0.85 : 0.45 + 0.45 * clamp(l.s.t)) : 0.08;
-  const lc = l => l.kind === "theme" ? baseColor(l.d) : l.kind === "co" ? BRAND : l.kind === "belief" ? BELIEF : "#a9bad3";
+                    return l.kind === "co" || l.kind === "related" ? 2 : 1.2 + 3 * clamp(t); };
+  const lo = l => (l.s.on && (l.d.on || l.d.kind === "theme")) ? (l.kind === "co" || l.kind === "related" ? 0.85 : 0.45 + 0.45 * clamp(l.s.t)) : 0.08;
+  const lc = l => l.kind === "theme" ? baseColor(l.d) : l.kind === "co" ? BRAND : l.kind === "belief" || l.kind === "related" ? BELIEF : "#a9bad3";
   gL.selectAll("line").data(links, l => l.key).join(
       e => e.append("line").attr("opacity", 0).attr("stroke-linecap", "round"),
       u => u, x => x.transition().duration(dur).attr("opacity", 0).remove())
-    .attr("stroke-dasharray", l => l.kind === "co" ? "5 4" : null)
+    .attr("stroke-dasharray", l => l.kind === "co" || l.kind === "related" ? "5 4" : null)
     .transition().duration(dur).attr("stroke", lc).attr("stroke-width", lw).attr("opacity", lo);
 
   const G = gN.selectAll("g.n").data(vis, d => d.id).join(
@@ -280,7 +280,7 @@ async function start(days) {
 
 function legend() {
   document.getElementById("legend").innerHTML = [...NODES.values()].filter(n => n.kind === "theme").map(t => `<span><i style="background:${baseColor(t)}"></i>${esc(t.label)}</span>`).join("")
-    + `<span><i style="background:${BRAND}"></i>brand</span><span><i style="background:${BELIEF}"></i>narrative — the belief stories carry, across brands</span><span>small dots = stories · bigger & brighter = more weight · dashed line = brands named in the same headline</span>`;
+    + `<span><i style="background:${BRAND}"></i>brand</span><span><i style="background:${BELIEF}"></i>narrative — the belief stories carry, across brands</span><span>small dots = stories · bigger & brighter = more weight · dashed line = brands named in the same headline, or two narratives close in meaning</span>`;
 }
 
 // the narrative's epidemic in one line: R, and how fast it doubles or halves

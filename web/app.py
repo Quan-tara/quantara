@@ -68,6 +68,11 @@ async def startup_event():
             "ALTER TABLE story_bridges ADD COLUMN IF NOT EXISTS graph TEXT",
             "ALTER TABLE miss_events ADD COLUMN IF NOT EXISTS why VARCHAR(12)",
             "ALTER TABLE social_signals ADD COLUMN IF NOT EXISTS checked INTEGER",
+            "ALTER TABLE beliefs ADD COLUMN IF NOT EXISTS centroid TEXT",
+            "ALTER TABLE beliefs ADD COLUMN IF NOT EXISTS n_vec INTEGER",
+            "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS extract TEXT",
+            "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS assigned INTEGER",
+            "ALTER TABLE belief_links ADD COLUMN IF NOT EXISTS sim DOUBLE PRECISION",
             "ALTER TABLE story_voices ADD COLUMN IF NOT EXISTS checked INTEGER",
             "ALTER TABLE story_bridges ADD COLUMN IF NOT EXISTS checked INTEGER",
             # 1 Dec 2026: results from the old keyword-only searches are retired; only AI-checked ones are read
@@ -1590,6 +1595,28 @@ def api_reality_misses(days: int = 60):
     session = SessionLocal()
     try:
         return report(session, days=max(7, min(int(days), 120)))
+    finally:
+        session.close()
+
+
+@app.get("/api/beliefs/constellation")
+def api_beliefs_constellation(days: int = 14):
+    """Shiller's constellations: live narratives linked by meaning or by hitting the same brands. Recorded only."""
+    from engine.beliefs import constellation
+    session = SessionLocal()
+    try:
+        return constellation(session, days=max(1, min(60, days)))
+    finally:
+        session.close()
+
+
+@app.get("/api/audit")
+def api_audit():
+    """The automatic checks: a second AI model re-judges a daily sample of the site's decisions; known cases must pass."""
+    from engine.audit import report
+    session = SessionLocal()
+    try:
+        return report(session)
     finally:
         session.close()
 

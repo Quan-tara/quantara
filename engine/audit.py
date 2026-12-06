@@ -12,6 +12,7 @@ sample of what the site decided:
 A rising disagreement rate or a failing known pair says which step to fix first. /api/audit shows it all.
 """
 import json
+import sqlalchemy as sa
 import os
 import random
 import re
@@ -23,6 +24,7 @@ from sqlalchemy import Column, Float, Integer, String, Text
 from db.database import Base
 
 EVERY_S = 24 * 3600
+TRY_EVERY_S = 3600        # a check with nothing recorded today is tried again after this
 REL_ROWS = 6
 ASSIGN_N = 20
 PAIRS_N = 30
@@ -336,11 +338,14 @@ _cal = {}
 
 # ───────────────────────────── running and reporting ─────────────────────────────
 def run(session, now=None, ask=None, force=False):
-    """Once a day. Returns {kind: (n, agree)} of what ran."""
+    """Each check once a day. Returns {kind: (n, agree)} of what ran.
+    6 Dec 2026: a check that got no answers (the second model down or blank) recorded nothing but still blocked the
+    whole day. Now each check keeps its own day: one that has nothing recorded for 24 h is tried again every hour."""
     now = now or time.time()
-    last = session.query(AuditTick.ts).order_by(AuditTick.ts.desc()).first()
-    if not force and last and now - last[0] < EVERY_S:
+    if not force and now - _state.get("last_try", 0) < TRY_EVERY_S:
         return {}
+    _state["last_try"] = now
+    done = dict(session.query(AuditTick.kind, sa.func.max(AuditTick.ts)).group_by(AuditTick.kind).all())
     ask = ask or judge
     out = {}
     from engine.communities import known_check as _communities_known
@@ -359,6 +364,8 @@ def run(session, now=None, ask=None, force=False):
                 ("responses", lambda: _responses(session, now, ask)),
                 ("switching", lambda: _switching(session, now, ask))] + jobs
     for kind, fn in jobs:
+        if not force and now - (done.get(kind) or 0) < EVERY_S:
+            continue
         try:
             n, agree, bad = fn()
         except Exception as e:

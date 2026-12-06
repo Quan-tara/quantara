@@ -604,7 +604,8 @@ def collect_all_arenas():
                          ("narrative posts", "engine.narrative_posts"),
                          ("narrative headlines", "engine.narrative_voice"),
                          ("meaning", "engine.meaning"), ("community map", "engine.communities"),
-                         ("impact per narrative", "engine.impact"), ("loss model", "engine.loss")):
+                         ("impact per narrative", "engine.impact"), ("loss model", "engine.loss"),
+                         ("sales test", "engine.sales_test")):
         try:
             import importlib
             importlib.import_module(_mod).run()

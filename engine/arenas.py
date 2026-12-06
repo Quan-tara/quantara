@@ -534,6 +534,11 @@ def collect_arena(name, profile):
                 stories = ni.group_stories(articles, same=same_brand_story)
         except Exception as e:
             print(f"⚠️ [everyday] discovery news error: {e}")
+    try:                                                 # 6 Dec 2026: tags read by the AI, not word lists (engine/tags)
+        from engine.tags import tag_stories
+        tag_stories(stories, name)
+    except Exception as e:
+        print(f"⚠️ [{name}] tags: {e}")
     by_title = {}
     for a in articles:
         by_title.setdefault(a.get("raw_title") or a["title"], a)
@@ -545,7 +550,8 @@ def collect_arena(name, profile):
             # a known brand in the headlines always wins; a name guessed from a single
             # headline ("Farm", "Parents"…) is too unreliable to keep
             s["company"] = brand_in(s.get("raw_titles")) or (s["company"] if len(s.get("raw_titles") or []) >= 2 else None)
-            s["sector"] = sector_of(" ".join(s.get("raw_titles") or []).lower())
+            s["sector"] = ((s.get("categories") or [None])[0] if s.get("tags_by") == "ai" and (s.get("categories") or ["other"])[0] != "other"
+                           else None) or sector_of(" ".join(s.get("raw_titles") or []).lower())
             tr = [by_title[t] for t in s.get("raw_titles") or [] if t in by_title and by_title[t].get("trend")]
             if tr:
                 top = max(tr, key=lambda a: a.get("traffic") or 0)

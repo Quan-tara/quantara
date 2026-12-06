@@ -967,7 +967,7 @@ def compact_story_index(stories):
              "sector": s.get("sector"), "trending": s.get("trending"),
              "closes_at": s.get("closes_at"),
              "spread_r": s.get("spread_r"),
-             "tokens": s["tokens"][:40], "hazards": s["hazards"],
+             "tokens": s["tokens"][:40], "hazards": s["hazards"], "tags_by": s.get("tags_by"),
              "vec": _pack_vec(s.get("vec"))} for s in top]
 
 
@@ -1159,6 +1159,11 @@ def calculate_narrative_index() -> dict:
         articles, stats = pull_rss_articles()
         stories = group_stories(articles)
         print(f"🧩 {len(articles)} articles grouped into {len(stories)} distinct stories")
+        try:                                     # 6 Dec 2026: tags read by the AI, not word lists (engine/tags)
+            from engine.tags import tag_stories
+            tag_stories(stories, "food", session)
+        except Exception as e:
+            print(f"⚠️ [food] tags: {e}")
 
         fda = fetch_fda_signal()
         print(f"🏛️ FDA last 30d: {fda['events']} recall events, {fda['class1_events']} Class I")
@@ -1173,7 +1178,9 @@ def calculate_narrative_index() -> dict:
             "stories":           n_st,
             "articles":          len(articles),
             "severity":          round(sum(top_sev) / 5, 4) if top_sev else 0.0,
-            "negativity":        round(sum(a["negativity"] for a in articles) / len(articles), 4) if articles else 0.0,
+            # each story's negativity weighted by its articles (6 Dec 2026: read per story by the AI, engine/tags)
+            "negativity":        round(sum(s["negativity"] * s["articles"] for s in stories) / max(1, sum(s["articles"] for s in stories)), 4)
+                                 if stories else 0.0,
             "fda_class1":        fda["class1_events"],
             "fda_events":        fda["events"],
             "outlets":           len({a["source"] for a in articles}),

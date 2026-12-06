@@ -488,8 +488,10 @@ def view(session, nb, user_id=None, now=None):
     now = now or time.time()
     m = market(session, nb.id)
     price = grow_price(100 * nb.chance, m.crowd_offset)
-    short = {"next": f"Hits {nb.brand} next?", "newbrand": "Another brand hit within 3 days?",
-             "spread": f"More stories next week than last ({nb.base})?", "cross": "Reaches a new community?"}[nb.kind]
+    span = max(1, round((nb.closes_at - nb.opened_at) / 86400))     # the bet's own length: bets opened before a change keep theirs
+    days = f"{span} day{'s' if span != 1 else ''}"
+    short = {"next": f"Hits {nb.brand} next?", "newbrand": f"Another brand hit within {days}?",
+             "spread": f"More than {nb.base} new stories in {days}?", "cross": "Reaches a new community?"}[nb.kind]
     out = {"id": nb.id, "belief_id": nb.belief_id, "kind": nb.kind, "brand": nb.brand, "question": nb.question, "short": short,
            "opened_at": nb.opened_at, "closes_at": nb.closes_at, "status": nb.status, "outcome": nb.outcome,
            "price": round(price, 1), "model": round(100 * nb.chance, 1), "early_estimate": _history(session, nb.kind) is None,

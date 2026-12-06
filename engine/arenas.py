@@ -607,7 +607,8 @@ def collect_all_arenas():
     for _label, _mod in (("every article", "engine.news_feed"), ("narrative line", "engine.belief_space"),
                          ("stream classifier", "engine.stream_model"),
                          ("narrative posts", "engine.narrative_posts"),
-                         ("meaning", "engine.meaning"), ("community map", "engine.communities")):
+                         ("meaning", "engine.meaning"), ("community map", "engine.communities"),
+                         ("impact per narrative", "engine.impact")):
         try:
             import importlib
             importlib.import_module(_mod).run()

@@ -294,6 +294,14 @@ def compute_reputation():
         if fsni is not None:
             print(f"🇺🇸 safety half: FSNI {fsni:.1f} × US food share {us_share} → {safety}")
         social, top = _social(session)
+        try:                                                 # step 4: the narrative index takes the social half once proven
+            from engine.impact import social_half
+            v2 = social_half(session)
+            if v2 is not None:
+                social = v2
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ narrative index error: {e}")
         if safety is None and social is None:
             return
         value = round(SAFETY_W * (safety or 0) + SOCIAL_W * (social or 0), 2) if safety is not None and social is not None \

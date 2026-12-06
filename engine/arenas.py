@@ -593,6 +593,16 @@ def collect_all_arenas():
             _s.close()
     except Exception as e:
         print(f"❌ automatic checks error: {e}")
+    try:                                         # 6 Dec 2026: bets on narratives — settle what is decided, open new ones
+        from db.database import SessionLocal as _SL
+        from engine.narrative_bets import run as _nbets
+        _s = _SL()
+        try:
+            _nbets(_s)
+        finally:
+            _s.close()
+    except Exception as e:
+        print(f"❌ narrative bets error: {e}")
     try:                                         # 29 Nov 2026: 3 years of past trouble stories for the tip test (background)
         from engine.news_history import resume as _news_history
         _news_history()

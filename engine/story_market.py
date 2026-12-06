@@ -319,6 +319,39 @@ def close_value(score, offset, side, units):
     return max(0.0, unit * units)
 
 
+def subject(session, sid):
+    """What a market is about: a listed story, or a narrative bet (engine/narrative_bets)."""
+    n = session.query(Narrative).filter(Narrative.sid == sid).first()
+    if n:
+        return n
+    from engine.narrative_bets import subject as nb_subject
+    return nb_subject(session, sid)
+
+
+def price_base(n):
+    """Price before the crowd's lean, in %: a narrative bet's model chance, else the story's (base_for)."""
+    return 100.0 * n.chance if getattr(n, "nbet", False) else base_for(n)
+
+
+def pay_all_or_nothing(session, sid, yes, refund=False):
+    """Settle every open position of a YES/NO market: 100 per winning unit (GROW = YES), or the cost back on refund.
+    Used by narrative bets; listed stories settle through settle() below."""
+    m = market(session, sid)
+    if m.status != "OPEN":
+        return 0
+    now, n = time.time(), 0
+    for p in session.query(StoryPosition).filter(StoryPosition.sid == sid, StoryPosition.status == "OPEN").all():
+        if refund:
+            pay, p.status = p.cost, "REFUNDED"
+        else:
+            pay, p.status = (100.0 * p.units if (p.side == "GROW") == bool(yes) else 0.0), "SETTLED"
+        account(session, p.user_id).credits += pay
+        p.payout, p.settled_at = round(pay, 4), now
+        n += 1
+    m.status, m.final, m.updated_at = ("REFUNDED" if refund else "SETTLED"), (None if refund else (100.0 if yes else 0.0)), now
+    return n
+
+
 def trade(user_id, sid, side, action, units):
     side, action = (side or "").upper(), (action or "").upper()
     if side not in SIDES or action not in ("OPEN", "CLOSE"):
@@ -333,7 +366,7 @@ def trade(user_id, sid, side, action, units):
     session = SessionLocal()
     try:
         now = time.time()
-        n = session.query(Narrative).filter(Narrative.sid == sid).first()
+        n = subject(session, sid)
         if not n:
             raise TradeError("story not listed")
         ok, why, _ = trading_state(n, now)
@@ -350,7 +383,7 @@ def trade(user_id, sid, side, action, units):
         other = mine.get("FADE" if side == "GROW" else "GROW")
 
         score = n.last_score or 0
-        base = base_for(n)
+        base = price_base(n)
         unit, new_off = quote(base, m.crowd_offset, side, action, units)
         p_after = grow_price(base, new_off)
         if p_after <= PRICE_MIN or p_after >= PRICE_MAX:

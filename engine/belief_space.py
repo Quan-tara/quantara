@@ -169,13 +169,14 @@ def _cluster(items, join, mrg):
             if x > bs:
                 best, bs = c, x
         if best is None or bs < join:
-            clusters.append({"links": [(l, 1.0)], "c": v, "n": 1})
+            clusters.append({"links": [(l, 1.0)], "c": v, "n": 1, "vecs": {l.id: v}})
         else:
             n = best["n"]
             m = [a * n + b for a, b in zip(best["c"], v)]
             nr = math.sqrt(sum(x * x for x in m)) or 1.0
             best["c"], best["n"] = [x / nr for x in m], n + 1
             best["links"].append((l, round(bs, 4)))
+            best["vecs"][l.id] = v
     changed = True
     while changed:                                     # clusters whose centres came close are one belief
         changed = False
@@ -187,11 +188,54 @@ def _cluster(items, join, mrg):
                     m = [x * na + y * nb for x, y in zip(a["c"], b["c"])]
                     nr = math.sqrt(sum(x * x for x in m)) or 1.0
                     a["c"], a["n"], a["links"] = [x / nr for x in m], na + nb, a["links"] + b["links"]
+                    a["vecs"].update(b["vecs"])
                     del clusters[k]
                     changed = True
                     break
             if changed:
                 break
+    return _refine(clusters, join)
+
+
+def _refine(clusters, join, rounds=3):
+    """6 Dec 2026: a story joined the nearest centre as it was at that moment, and the centre then drifted — a broad
+    "charging extra" centre kept collecting loosely related stories. Every story is now placed again against the final
+    centres: it stays only where it is within the line of the centre, otherwise it starts its own group. Repeated until
+    nothing moves (at most `rounds` times)."""
+    for _ in range(rounds):
+        cents = [c["c"] for c in clusters]
+        new = [{"links": [], "vecs": {}, "sum": None} for _c in clusters]
+        loose = []
+        moved = 0
+        for ci, c in enumerate(clusters):
+            for l, _x in c["links"]:
+                v = c["vecs"][l.id]
+                best, bs = None, -2.0
+                for k, cc in enumerate(cents):
+                    x = sim(v, cc)
+                    if x > bs:
+                        best, bs = k, x
+                if bs < join:
+                    loose.append((l, v))
+                    moved += 1
+                    continue
+                if best != ci:
+                    moved += 1
+                new[best]["links"].append((l, round(bs, 4)))
+                new[best]["vecs"][l.id] = v
+        out = []
+        for c in new:
+            if not c["links"]:
+                continue
+            vs = list(c["vecs"].values())
+            m = [sum(col) for col in zip(*vs)]
+            nr = math.sqrt(sum(x * x for x in m)) or 1.0
+            out.append({"links": c["links"], "vecs": c["vecs"], "c": [x / nr for x in m], "n": len(vs)})
+        for l, v in loose:                              # a story far from every centre is a narrative of its own
+            out.append({"links": [(l, 1.0)], "vecs": {l.id: v}, "c": v, "n": 1})
+        clusters = out
+        if not moved:
+            break
     return clusters
 
 
@@ -204,6 +248,16 @@ def regroup(session, now=None, force=False):
     j, mrg, how = line(session)
     if not force and r.grouped_v == r.version and r.join_at is not None and abs(r.join_at - j) < REGROUP_MOVE:
         return None
+    # 6 Dec 2026: stories matched by the old method (the AI picked a narrative name, no belief sentence was read) sat in
+    # their narrative untouched by every regroup — bag fees, olive portions, a no-tipping pizzeria and boycott lists stayed
+    # in one narrative because three old narratives had been joined. A narrative now holds ONLY stories placed by meaning:
+    # those leave it here and are read again (engine/beliefs.reread) before they are placed.
+    old_way = (session.query(B.BeliefLink).filter(B.BeliefLink.extract.is_(None), B.BeliefLink.belief_id.isnot(None)).all())
+    for l in old_way:
+        l.belief_id, l.assigned, l.sim, l.v = None, None, None, None
+    if old_way:
+        session.flush()
+        print(f"💭 narratives: {len(old_way)} stories matched the old way taken out until they are read by meaning")
     # every story with a belief read from it — except those a moderator detached (no narrative, marked placed)
     links = [l for l in session.query(B.BeliefLink).filter(B.BeliefLink.extract.isnot(None)).order_by(B.BeliefLink.ts).all()
              if (l.belief_id is not None or l.assigned is None) and not B._corrects(l)]   # corrections are not members

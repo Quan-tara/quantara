@@ -299,7 +299,7 @@ def damage(session, b, now=None):
         if r[1] == b.family:
             fam_year.setdefault(r[3][:4], []).append(r[2])
     return {"estimate_20d": None if est is None else round(est, 2),
-            "own_cases": len(own), "own_mean": None if m is None else round(m, 2),
+            "own_cases": len(own), "own_mean": None if m is None else round(m, 2), "cases_ab20": own,
             "range": None if sd is None or len(own) < 3 else [round(m - 1.96 * sd / math.sqrt(len(own)), 2),
                                                                round(m + 1.96 * sd / math.sqrt(len(own)), 2)],
             "family": b.family, "family_cases": len(fam), "family_estimate": None if f_est is None else round(f_est, 2),

@@ -314,6 +314,7 @@ def run(session, now=None, ask=None, force=False):
     from engine.stream_model import recall_check as _stream_recall
     from engine.tags import check as _tags
     from engine.impact import responses_check as _responses
+    from engine.loss import switching_check as _switching
     jobs = [("known", lambda: check_known(session, now)), ("communities", _communities_known)]
     if ask is not judge or configured():
         jobs = [("relevance", lambda: check_relevance(session, now, ask)), ("assign", lambda: check_assign(session, now, ask)),
@@ -321,7 +322,8 @@ def run(session, now=None, ask=None, force=False):
                 ("stream", lambda: _stream_recall(session, now, ask)),
                 ("news", lambda: _stream_recall(session, now, ask, "news")),
                 ("tags", lambda: _tags(session, now, ask)),
-                ("responses", lambda: _responses(session, now, ask))] + jobs
+                ("responses", lambda: _responses(session, now, ask)),
+                ("switching", lambda: _switching(session, now, ask))] + jobs
     for kind, fn in jobs:
         try:
             n, agree, bad = fn()
@@ -347,7 +349,8 @@ LABEL = {"relevance": "Posts kept as 'about the story' — second model agrees",
          "stream": "Bluesky food posts kept out of all food posts in the stream (estimated by the second model) — recall",
          "news": "Food & drink news kept out of all such articles read (estimated by the second model) — recall",
          "tags": "Story tags (severity, kind of trouble, category) — second model agrees",
-         "responses": "Company responses and corrections (and the response type) — second model agrees"}
+         "responses": "Company responses and corrections (and the response type) — second model agrees",
+         "switching": "How easily customers can leave each brand (low / medium / high) — second model agrees"}
 
 
 def _space(session, now):
@@ -376,7 +379,7 @@ def report(session, now=None, days=30):
             "threshold_source": "calibrated from the second model" if calibrated_join(session, now) else
                                 f"just above every known-different pair until {MIN_PAIRS} pairs are judged ({n_pairs} so far)",
             "narratives": _space(session, now),
-            "second_model": model_name() if configured() else "not configured (GROQ_API_KEY)",
+            "second_model": _pick_model(os.getenv("GROQ_API_KEY", "").strip()) if configured() else "not configured (GROQ_API_KEY)",
             "embeddings": es(), "last_error": _state["last_error"],
             "note": "A second, independent AI model re-judges a daily sample of what the site decided. A falling rate says "
                     "which step to fix first. Known pairs have fixed answers and must always pass."}

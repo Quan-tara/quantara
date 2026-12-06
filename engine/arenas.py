@@ -608,7 +608,7 @@ def collect_all_arenas():
                          ("stream classifier", "engine.stream_model"),
                          ("narrative posts", "engine.narrative_posts"),
                          ("meaning", "engine.meaning"), ("community map", "engine.communities"),
-                         ("impact per narrative", "engine.impact")):
+                         ("impact per narrative", "engine.impact"), ("loss model", "engine.loss")):
         try:
             import importlib
             importlib.import_module(_mod).run()

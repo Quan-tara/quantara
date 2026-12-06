@@ -709,14 +709,14 @@ function narrCard(n, bySid, now) {
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">${phaseLine(n)}</div>${bars14(n.per_day_14d || [])}</div>
     <div class="card-meta"><span><b>${n.stories}</b> stor${n.stories === 1 ? "y" : "ies"} in 14 days (${n.last_3d} in the last 3)</span>
       ${n.brand_count ? `<span>${n.brand_count} brand${n.brand_count === 1 ? "" : "s"}: ${n.brands.slice(0, 4).map(esc).join(", ")}${n.brand_count > 4 ? "…" : ""}</span>` : ""}</div>
-    ${n.exposed && n.exposed.length ? `<div class="card-meta"><span style="color:var(--amber)">Exposed next: ${n.exposed.slice(0, 4).map(esc).join(", ")}</span></div>` : ""}
+    ${n.exposed && n.exposed.length ? `<div class="card-meta"><span style="color:var(--amber)">Likely next (our tested guess): ${n.exposed.slice(0, 4).map(esc).join(", ")}</span></div>` : ""}
     ${(n.bets || []).length ? `<div style="display:grid;gap:6px">${n.bets.map(b => `<a class="nbet" href="/n/${n.id}">
         <span>🎯</span><span class="t" title="${esc(b.question)}">${esc(b.short || b.question)}</span>
         <span class="mono">YES <b style="color:var(--green)">${Math.round(b.price)}</b> · ${dur(b.closes_at - now)}</span></a>`).join("")}</div>` : ""}
     ${bets.length ? `<div style="display:grid;gap:6px">${bets.map(s => `<a class="nbet" href="/story/${encodeURIComponent(s.sid)}">
         <span>${s.bet && s.bet.viral ? "📣" : "🔥"}</span><span class="t">${esc(s.short_title || s.title)}</span>
         <span class="mono">YES <b style="color:var(--red)">${Math.round(s.price)}%</b> · ${dur(s.closes_at - now)}</span></a>`).join("")}</div>`
-      : (n.bets || []).length ? "" : `<div class="card-meta"><span>No open bet right now</span></div>`}
+      : (n.bets || []).length ? "" : `<div class="card-meta"><span>${esc(n.no_bets || "No open bet right now")}</span></div>`}
     <a href="/n/${n.id}" style="font-size:12px">Open the narrative ›</a>
   </div>`;
 }
@@ -1236,7 +1236,7 @@ async function loadBelief(sid) {
         ${n.epidemic.doubling_days ? ` · doubles every ${n.epidemic.doubling_days} days` : n.epidemic.half_life_days ? ` · halves every ${n.epidemic.half_life_days} days` : ""}
         <span style="color:var(--dim)">(R = new stories in the last 3 days ÷ the 3 days before)</span></div>` : ""}
       ${n.brands.length > 1 ? `<div class="mk-sub">Brands it has reached: ${esc(n.brands.join(", "))}</div>` : ""}
-      ${(n.exposed || []).length ? `<div class="mk-sub">Exposed — in the same theme, not hit yet: <b style="color:var(--amber)">${esc(n.exposed.join(", "))}</b></div>` : ""}
+      ${(n.exposed || []).length ? `<div class="mk-sub">Likely next (our tested guess): <b style="color:var(--amber)">${esc(n.exposed.join(", "))}</b></div>` : ""}
       ${lifeHtml(n.life || {})}
       ${emoHtml(n.emotion)}
       ${celebHtml(n.celebrity)}

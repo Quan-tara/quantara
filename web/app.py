@@ -1631,8 +1631,11 @@ def api_board_narratives():
             print(f"⚠️ narrative bets on board: {e}")
             session.rollback()
             bets = {}
+        from engine.narrative_bets import why_none
         for n in out["narratives"]:
             n["bets"] = bets.get(n["id"], [])
+            if not n["bets"]:
+                n["no_bets"] = why_none(session, n["stories"])
         return out
     finally:
         session.close()
@@ -1690,10 +1693,17 @@ def api_belief_bets(bid: int, user_id: str = None):
     from engine.narrative_bets import for_belief
     session = SessionLocal()
     try:
+        import time as _t
+        from engine.narrative_bets import why_none
+        from engine.beliefs import _resolve, _summary
         uid = parse_user_id(user_id) if user_id else None
         out = for_belief(session, bid, uid)
         session.commit()
-        return {"bets": out}
+        note = None
+        if not any(b.get("status") == "OPEN" for b in out):
+            b = _resolve(session, bid)
+            note = why_none(session, _summary(session, b, _t.time())["stories"]) if b else None
+        return {"bets": out, "no_bets": note}
     finally:
         session.close()
 

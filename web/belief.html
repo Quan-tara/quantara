@@ -124,7 +124,7 @@ async function loadBets() {
   try { d = await (await fetch(`/api/beliefs/${encodeURIComponent(id)}/bets` + (ME ? "?user_id=" + encodeURIComponent(ME.id) : ""))).json(); } catch (e) { }
   box.innerHTML = d.bets.length ? `<div class="list">${d.bets.map(betHtml).join("")}</div>
       <div class="muted" style="font-size:12px">Brand and story bets are settled from news stories only. The community bet counts only people who were on the map before it opened. A YES pays only after a second AI model confirms what decided it.</div>`
-    : `<div class="empty">No bets on this narrative yet — they open once it has 4 or more stories in 14 days.</div>`;
+    : `<div class="empty">${esc(d.no_bets || "No bets on this narrative right now.")}</div>`;
 }
 
 function bars(v) {
@@ -268,7 +268,7 @@ async function load() {
     <section class="panel">
       <span class="lbl">Brands</span>
       ${n.brands.length ? `<div class="row">${n.brands.map(b => `<span class="chip">${esc(b)}</span>`).join("")}</div>` : `<div class="empty">No brand named yet.</div>`}
-      ${n.exposed && n.exposed.length ? `<div class="muted" style="font-size:13px">Exposed next — same belief fits them, not hit yet:</div>
+      ${n.exposed && n.exposed.length ? `<div class="muted" style="font-size:13px">Likely next — our guess, shown because it has proven itself against what really happened:</div>
         <div class="row">${n.exposed.map(b => `<span class="chip exp">${esc(b)}</span>`).join("")}</div>` : ""}
     </section>
 

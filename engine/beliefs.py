@@ -81,6 +81,7 @@ class BeliefLink(Base):
     variant   = Column(String(140), nullable=True)
     v         = Column(Integer, nullable=True)
     extract   = Column(Text, nullable=True)        # JSON: the belief this headline carries {belief, name, action, family}
+    url       = Column(String(400), nullable=True)  # the article (6 Dec 2026: a story that was never listed still links to it)
     assigned  = Column(Integer, nullable=True)     # 1 = matched by meaning (or carries none); None + extract = waiting
     sim       = Column(Float, nullable=True)       # similarity to its narrative's centre when it joined
 
@@ -218,7 +219,7 @@ def record(session, rows, now=None, ask=None):
                                    brand=(r.get("company") or "").replace("’", "'")[:80] or None, title=r["title"][:240],
                                    weight=round(float(r.get("weighted") or 0), 2),
                                    variant=(str(x.get("variant") or "").strip()[:140] or None) if belief else None,
-                                   v=PROMPT_V, extract=ext, assigned=None if ext else 1))
+                                   v=PROMPT_V, extract=ext, assigned=None if ext else 1, url=(r.get("url") or "")[:400] or None))
             done += 1
         session.flush()
     if done:
@@ -762,6 +763,24 @@ def detail(session, bid, now=None):
         x["carried_by"] = None
     _voice(session, [x])
     return x
+
+
+def story_card(session, sid):
+    """A story read for its narrative but never listed (or no longer in the news): what it was, where to read it, and
+    the narrative it carries. None when we never read it."""
+    l = session.query(BeliefLink).filter(BeliefLink.sid == sid).first()
+    if not l:
+        return None
+    url = l.url
+    if not url:
+        try:
+            from db.models import Narrative
+            url = session.query(Narrative.url).filter(Narrative.sid == sid).scalar()
+        except Exception:
+            url = None
+    b = _resolve(session, l.belief_id) if l.belief_id else None
+    return {"sid": sid, "title": l.title, "brand": l.brand, "ts": l.ts, "url": url,
+            "narrative": {"id": b.id, "name": b.name} if b else None}
 
 
 def for_story(session, sid, now=None):

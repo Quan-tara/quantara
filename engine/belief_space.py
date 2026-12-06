@@ -384,6 +384,14 @@ def run(session=None, now=None, ask=None, judge=None):
             session.close()
 
 
+def _headline_status(session):
+    try:
+        from engine.narrative_voice import status
+        return status(session)
+    except Exception as e:
+        return {"error": str(e)[:120]}
+
+
 def _reread_status(session):
     try:
         from engine.beliefs import reread_status
@@ -398,5 +406,6 @@ def status(session, now=None):
     d = json.loads(r.detail or "{}")
     return {"join": j, "merge": mrg, "line_from": how, "grouped_with": r.join_at, "space_version": r.version,
             "space_from_sentences": r.n, "last_regroup": d.get("last_regroup"), "reread": _reread_status(session),
+            "headlines": _headline_status(session),
             "mixed_narratives": list((d.get("mixed") or {}).values()),
             "known_pairs_now": [{"sim": round(s, 3), "same": same} for s, same in known_sims(session)]}

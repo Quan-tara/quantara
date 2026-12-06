@@ -602,6 +602,7 @@ def collect_all_arenas():
     for _label, _mod in (("every article", "engine.news_feed"), ("narrative line", "engine.belief_space"),
                          ("stream classifier", "engine.stream_model"),
                          ("narrative posts", "engine.narrative_posts"),
+                         ("narrative headlines", "engine.narrative_voice"),
                          ("meaning", "engine.meaning"), ("community map", "engine.communities"),
                          ("impact per narrative", "engine.impact"), ("loss model", "engine.loss")):
         try:

@@ -699,7 +699,19 @@ def board_live(session, now=None, days=14, max_n=12):
                       "latest": x["carriers"][:3]})
     rank = {"spreading": 0, "steady": 1, "fading": 2, "dormant": 3}
     out.sort(key=lambda n: (not n["listed_sids"], rank.get(n["phase"], 4), -n["last_3d"], -n["stories"]))
+    _voice(session, out)
     return {"narratives": out[:max_n], "now": now, "more": max(0, len(out) - max_n)}
+
+
+def _voice(session, rows):
+    """What people see (engine/narrative_voice): headline, what's new, one real post. Missing until written."""
+    try:
+        from engine.narrative_voice import for_ids
+        v = for_ids(session, [r["id"] for r in rows])
+    except Exception:
+        v = {}
+    for r in rows:
+        r.update(v.get(r["id"]) or {"headline": None, "new": None, "quote": None})
 
 
 def detail(session, bid, now=None):
@@ -748,6 +760,7 @@ def detail(session, bid, now=None):
     except Exception as e:
         print(f"⚠️ communities for {b.id}: {e}")
         x["carried_by"] = None
+    _voice(session, [x])
     return x
 
 

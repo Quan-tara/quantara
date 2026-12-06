@@ -754,3 +754,4 @@ from engine.stream_model import StreamLabel, StreamModelRow  # noqa: E402,F401
 from engine.stream_match import StoryPost  # noqa: E402,F401
 from engine.belief_space import BeliefSpace  # noqa: E402,F401
 from engine.news_feed import NewsItem, NewsPair  # noqa: E402,F401
+from engine.tags import StoryTags  # noqa: E402,F401

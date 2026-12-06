@@ -1787,7 +1787,24 @@ def api_audit():
         except Exception as e:
             session.rollback()
             out["loss"] = {"error": str(e)[:120]}
+        try:
+            from engine.sales_test import status as sales_status
+            out["sales"] = sales_status(session)
+        except Exception as e:
+            session.rollback()
+            out["sales"] = {"error": str(e)[:120]}
         return out
+    finally:
+        session.close()
+
+
+@app.get("/api/sales-test")
+def api_sales_test():
+    """Does trouble show up in sales? (engine/sales_test — recorded only)"""
+    from engine.sales_test import status
+    session = SessionLocal()
+    try:
+        return status(session)
     finally:
         session.close()
 

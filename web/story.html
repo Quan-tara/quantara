@@ -858,8 +858,8 @@ async function checksPage() {
       : d.stories.length ? `<div class="list">${d.stories.map(c => `<div class="li"><a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title)}</a>
           <div class="m"><b class="mono">${(c.score ?? 0).toFixed(1)}</b><span>${c.outlets} outlet${c.outlets === 1 ? "" : "s"}</span>${sectorTag(c.sector)}${c.company ? `<span>🏢 ${esc(c.company)}</span>` : ""}${trendTag(c.trending)}${c.buzz != null ? `<span title="Bluesky posts in the last 24h">🦋 ${c.buzz}</span>` : ""}${c.views != null ? `<span title="YouTube views, videos from the last 3 days">▶ ${fmtViews(c.views)}</span>` : ""}<span style="color:var(--dim)">${esc(c.why_not)}</span></div></div>`).join("")}</div>`
       : `<div class="empty">Nothing found in the latest reading.</div>`}
-    <div id="rising"></div><div id="miss"></div>`;
-  risingPanel(); missPanel();
+    <div id="rising"></div><div id="miss"></div><div id="sales"></div>`;
+  risingPanel(); missPanel(); salesPanel();
 }
 async function risingPanel() {
   const el = document.getElementById("rising"); if (!el) return;
@@ -888,6 +888,22 @@ async function missPanel() {
     ${Object.keys(d.before_rules || {}).length ? `<div class="note">Before ${esc(d.rules_since)} (much smaller net, shown apart): ${Object.values(d.before_rules).reduce((a, v) => a + v.shocks, 0)} shocks.</div>` : ""}
     ${evs.length ? `<div class="msub">Not seen early</div><div class="list">${evs.map(e => `<div class="li"><span><b>${esc(e.brand)}</b> · ${esc(e.day)} · ${e.kind === "price" ? e.size + "% vs market" : e.size + "× normal views"} · ${tag[e.seen] || ""}</span>
       <div class="m">${e.why ? `<b>${esc(whyTag[e.why] || e.why)}</b>` : e.seen === "missed" ? `<span>not read yet</span>` : ""}${e.period === "before" ? `<span>before current rules</span>` : ""}${e.our_title ? `<span>ours: ${esc(e.our_title.slice(0, 90))}</span>` : ""}${(e.headlines || []).slice(0, 2).map(h => `<a href="${esc(h.url || "#")}" target="_blank" rel="noopener">${esc((h.title || "").slice(0, 90))}</a>`).join("")}</div></div>`).join("")}</div>` : ""}`;
+}
+async function salesPanel() {      // 6 Dec 2026: does trouble show up in sales? (engine/sales_test)
+  const el = document.getElementById("sales"); if (!el) return;
+  let d; try { d = await (await fetch("/api/sales-test")).json(); } catch (e) { return; }
+  const cs = d.comparable_sales || {}, rg = d.revenue_growth || {};
+  const row = (label, r) => r ? `<div class="li"><span>${esc(label)}</span><div class="m"><span>${esc(r.verdict || "")}</span>
+      <span>${r.quarters_with_trouble} quarters with trouble · ${r.quarters_without} without</span></div></div>` : "";
+  el.innerHTML = `<div class="msec"><div class="msec-h"><span>4 · Does trouble show up in sales?</span><span class="tag">test · since 2023</span></div>
+      <div class="msec-d">Share prices barely move after most trouble; real damage shows in sales. Each quarter's sales are compared with the brand's own average and with all brands that quarter, then quarters with trouble are compared with those without. ${d.on === false ? "Needs SEC_CONTACT on Render." : `${d.releases_read || 0} of ${d.releases_found || 0} earnings releases read so far.`}${d.last_problem ? ` Last problem: ${esc(d.last_problem)}` : ""}</div></div>
+    <div class="list">
+      ${row("Comparable sales · same quarter", cs.same_quarter_any_trouble)}
+      ${row("Comparable sales · quarter after", cs.quarter_after_any_trouble)}
+      ${row("Comparable sales · trouble that carried a narrative", cs.same_quarter_narrative)}
+      ${row("Revenue growth · same quarter", rg.same_quarter_any_trouble)}
+      ${row("Revenue growth · quarter after", rg.quarter_after_any_trouble)}
+    </div>`;
 }
 async function myStories() {
   const el = $("#mine"); if (!el) return;

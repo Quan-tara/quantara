@@ -813,18 +813,19 @@ async function board() {
       ${NB.narratives.length ? `<div class="cards">${NB.narratives.map(n => narrCard(n, bySid, d.now)).join("")}</div>`
         : `<div class="empty">No narrative is active right now.</div>`}
     </section>
-    <section class="panel">
-      <div class="ph"><span class="lbl">Stories</span>
+    ${(() => {
+      // 6 Dec 2026: the section shows only when a story is waiting for its narrative (or nothing is open at all)
+      const loose = open.filter(s => !inNarr.has(s.sid));
+      if (!loose.length && open.length) return "";
+      return `<section class="panel">
+      <div class="ph"><span class="lbl">New stories</span>
         <div class="tabs" style="flex-wrap:wrap">${[["all", "ALL"], ...groups.map(g => [g, g.toUpperCase()])].map(([k, l]) =>
           `<button class="${BOARD_ARENA === k ? "on" : ""}" onclick="setArena('${esc(k)}')">${esc(l)} · ${cnt(k)}</button>`).join("")}</div></div>
-      ${(() => {
-        const loose = open.filter(s => !inNarr.has(s.sid));
-        const nested = open.filter(s => inNarr.has(s.sid)).length;
-        return `<div class="kind-h"><b>🔥 New stories, narrative not read yet</b><span>Trouble for a brand that has just started spreading. Once the belief it carries is read (usually within the hour), it moves under that narrative above.</span></div>
-          ${loose.length ? `<div class="cards">${loose.map(card).join("")}</div>`
-            : `<div class="empty">${nested ? "Every open story is shown under its narrative above." : "No brand in trouble is spreading right now. New ones appear as soon as one starts to spread."}</div>`}`;
-      })()}
-    </section>
+      ${loose.length ? `<div class="kind-h"><span>Trouble for a brand that has just started spreading. Once the belief it carries is read (usually within the hour), it moves under its narrative above.</span></div>
+        <div class="cards">${loose.map(card).join("")}</div>`
+        : `<div class="empty">No brand in trouble is spreading right now. New ones appear as soon as one starts to spread.</div>`}
+    </section>`;
+    })()}
     <section class="panel">
       <div class="ph"><span class="lbl">Closed · last 14 days</span><span class="tag">${closed.length}</span></div>
       ${closed.length ? `<div class="cards">${closed.map(card).join("")}</div>` : `<div class="empty">No closed stories yet.</div>`}

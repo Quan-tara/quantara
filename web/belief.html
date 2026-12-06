@@ -78,6 +78,8 @@ function evidenceHtml(b) {
   if (b.status === "VOID") return `<div class="muted" style="font-size:13px">${esc(e.why || "Cancelled — stakes returned.")}</div>`;
   if (e.sid) return `<div style="font-size:13px">Decided by <a href="/story/${encodeURIComponent(e.sid)}">${esc(e.title)}</a>
     <span class="muted">(${esc(e.brand || "")} · ${day(e.ts)} · checked by ${esc(e.confirmed_by)})</span></div>`;
+  if (e.community) return `<div style="font-size:13px">Reached <b>${esc(e.community)}</b> — ${e.people} of its members carried it (${day(e.ts)} · checked by ${esc(e.confirmed_by)})</div>
+    ${(e.posts || []).map(t => `<div class="muted" style="font-size:12px">“${esc(t)}”</div>`).join("")}`;
   if (e.stories != null) return `<div style="font-size:13px">${e.stories} new stor${e.stories === 1 ? "y" : "ies"} in the 7 days vs ${e.before} the 7 days before.</div>`;
   return e.why ? `<div class="muted" style="font-size:13px">${esc(e.why)}</div>` : "";
 }
@@ -121,7 +123,7 @@ async function loadBets() {
   let d = { bets: [] };
   try { d = await (await fetch(`/api/beliefs/${encodeURIComponent(id)}/bets` + (ME ? "?user_id=" + encodeURIComponent(ME.id) : ""))).json(); } catch (e) { }
   box.innerHTML = d.bets.length ? `<div class="list">${d.bets.map(betHtml).join("")}</div>
-      <div class="muted" style="font-size:12px">Settled from news stories only, never from social posts. A YES pays only after a second AI model confirms the deciding story carries this narrative.</div>`
+      <div class="muted" style="font-size:12px">Brand and story bets are settled from news stories only. The community bet counts only people who were on the map before it opened. A YES pays only after a second AI model confirms what decided it.</div>`
     : `<div class="empty">No bets on this narrative yet — they open once it has 4 or more stories in 14 days.</div>`;
 }
 
@@ -134,6 +136,56 @@ function bars(v) {
       ${x ? `<text x="${i * bw + bw / 2}" y="${H - h - 4}" text-anchor="middle" font-size="11" fill="var(--muted)" font-family="var(--mono)">${x}</text>` : ""}</g>`; }).join("")}
     ${[0, 6, 13].map(i => `<text x="${i * bw + bw / 2}" y="${H + 16}" text-anchor="middle" font-size="11" fill="var(--muted)">${i === 13 ? "today" : labels[i]}</text>`).join("")}
   </svg>`;
+}
+
+const arrow = t => t === "rising" ? ` <span style="color:var(--red)" title="rising">▲</span>` : t === "falling" ? ` <span style="color:var(--green)" title="falling">▼</span>` : "";
+const MORAL = { care: "harm to people", fairness: "fairness and greed", loyalty: "loyalty", authority: "rules and regulators", sanctity: "purity and contamination", liberty: "freedom of choice" };
+
+function hbar(label, v, color) {
+  return `<div style="display:grid;grid-template-columns:90px 1fr 42px;gap:8px;align-items:center;font-size:12px">
+    <span class="muted">${label}</span><span style="background:var(--s3);border-radius:3px;height:8px;overflow:hidden">
+    <span style="display:block;height:100%;width:${Math.round((v || 0) * 100)}%;background:${color}"></span></span><span class="mono">${pct(v)}</span></div>`;
+}
+
+function meaningHtml(m) {
+  const x = m.now || {}, t = m.trend || {};
+  const morals = Object.keys(MORAL).filter(k => x[k] != null).sort((a, b) => x[b] - x[a]).slice(0, 2).filter(k => x[k] >= 0.15);
+  return `<div class="stats">
+      <div class="stat"><b>${pct(x.anger)}${arrow(t.anger)}</b><span>angry</span></div>
+      <div class="stat"><b>${pct(x.mockery)}${arrow(t.mockery)}</b><span>mocking the company</span></div>
+      <div class="stat"><b>${pct(x.betrayal)}${arrow(t.betrayal)}</b><span>feel betrayed</span></div>
+      <div class="stat"><b>${pct(x.action)}${arrow(t.action)}</b><span>say they will act or did</span></div></div>
+    ${m.by === "ai" ? `<div style="display:grid;gap:5px;max-width:520px">
+      ${hbar("anger", x.anger, "var(--red)")}${hbar("disgust", x.disgust, "var(--amber)")}${hbar("fear", x.fear, "#a78bfa")}
+      ${hbar("sadness", x.sadness, "var(--accent)")}${hbar("amusement", x.amusement, "var(--green)")}${hbar("heat", x.arousal, "var(--narr)")}</div>
+    <div style="font-size:13px;display:grid;gap:4px">
+      ${x.agree != null ? `<div>${pct(x.agree)} agree with it · ${pct(x.disagree)} push back</div>` : ""}
+      ${morals.length ? `<div>It appeals to <b>${morals.map(k => MORAL[k]).join("</b> and <b>")}</b></div>` : ""}
+      ${(x.groups || []).length ? `<div>${pct(x.identity)} speak as a group: ${x.groups.map(g => `<span class="chip">${esc(g)}</span>`).join(" ")}</div>` : ""}
+      ${(x.actions || []).length ? `<div>What they say they'll do: ${x.actions.map(g => `<span class="chip" style="border:1px solid var(--red)">${esc(g)}</span>`).join(" ")}</div>` : ""}
+    </div>` : `<div class="muted" style="font-size:12px">Word count only — the AI reading was not available this time.</div>`}
+    ${m.example ? `<div class="muted" style="font-size:13px">e.g. “${esc(m.example.slice(0, 220))}”</div>` : ""}
+    <div class="muted" style="font-size:12px">From ${m.posts} posts about it in the last 3 days · ▲ rising over the last readings</div>`;
+}
+
+function whoHtml(w) {
+  if (!w) return `<div class="empty">No posts carrying it on Bluesky yet.</div>`;
+  if (!w.map_ready) return `<div class="empty">${w.authors} people have posted it. The community map is still being built — it needs about 40 people with their follows read.</div>`;
+  if (!w.communities.length) return `<div class="empty">${w.authors} people have posted it; none of them is placed on the community map yet.</div>`;
+  const top = w.communities[0];
+  const echo = w.concentration >= 0.7 && w.mapped >= 5;
+  return `<div style="font-size:13px">${w.authors} people posted it in 14 days; ${w.mapped} of them are on the map.
+      ${echo ? `<b style="color:var(--amber)">${pct(w.concentration)} sit in one community (${esc(top.name)}) — it has not broken out yet.</b>`
+        : w.reached > 1 ? `<b style="color:var(--red)">It has reached ${w.reached} communities.</b>` : ""}</div>
+    <div style="display:grid;gap:5px;max-width:620px">${w.communities.slice(0, 8).map(c =>
+      `<div style="display:grid;grid-template-columns:minmax(0,180px) 1fr 70px;gap:8px;align-items:center;font-size:12px">
+        <span title="${esc(c.about || "")}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.name)}</span>
+        <span style="background:var(--s3);border-radius:3px;height:8px;overflow:hidden"><span style="display:block;height:100%;width:${Math.round(c.share * 100)}%;background:var(--narr)"></span></span>
+        <span class="mono">${c.authors} ${c.authors === 1 ? "person" : "people"}</span></div>`).join("")}</div>
+    ${w.crossings.length ? `<div style="font-size:13px">How it travelled: ${w.crossings.map(c => `<b>${esc(c.name)}</b> <span class="muted">${day(c.ts)}</span>`).join(" → ")}</div>` : ""}
+    ${w.bridges.count ? `<div style="font-size:13px">${w.bridges.count} of its carriers sit between communities (bridges)${w.bridges.public.length ? ": " + w.bridges.public.map(b => `@${esc(b.handle)}`).join(", ") : ""}</div>` : ""}
+    ${(w.exposure || []).some(e => e.overlap > 0) ? `<div style="font-size:13px">Brand audiences inside these communities: ${w.exposure.filter(e => e.overlap > 0).slice(0, 5).map(e => `<span class="chip">${esc(e.brand)} ${pct(e.overlap)}</span>`).join(" ")}</div>` : ""}
+    <div class="muted" style="font-size:12px">Communities: Bluesky accounts that follow the same accounts, found by Leiden community detection. Private people are never named.</div>`;
 }
 
 function lifeHtml(l) {
@@ -191,14 +243,19 @@ async function load() {
 
     <section class="panel">
       <span class="lbl">How people feel and act</span>
-      ${em ? `<div class="stats">
+      ${n.meaning ? meaningHtml(n.meaning) : em ? `<div class="stats">
           <div class="stat"><b>${pct(em.anger)}</b><span>of posts angry</span></div>
           <div class="stat"><b>${pct(em.disgust)}</b><span>disgusted</span></div>
           <div class="stat"><b>${pct(em.fear)}</b><span>afraid</span></div></div>
           ${n.emotion.example ? `<div class="muted" style="font-size:13px">e.g. “${esc(n.emotion.example.slice(0, 220))}”</div>` : ""}`
-        : `<div class="empty">Not enough posts about it yet to read how people feel.</div>`}
+        : `<div class="empty">Not enough posts about it yet to read how people feel (it needs 8 in 3 days).</div>`}
       ${lifeHtml(life)}
-      ${cel && cel.reach_now != null ? `<div style="font-size:13px">Reach: the most engaged posters have ${Number(cel.reach_now).toLocaleString()} followers together${(cel.celebrities || []).length ? ` · ⭐ ${cel.celebrities.slice(0, 3).map(c => esc(c.name || c.handle || "")).join(", ")}` : " · no celebrity attached"}</div>` : ""}
+      ${cel && cel.reach_now > 0 ? `<div style="font-size:13px">Reach: the most engaged posters have ${Number(cel.reach_now).toLocaleString()} followers together${(cel.celebrities || []).length ? ` · ⭐ ${cel.celebrities.slice(0, 3).map(c => esc(c.name || c.handle || "")).join(", ")}` : " · no celebrity attached"}</div>` : ""}
+    </section>
+
+    <section class="panel">
+      <span class="lbl">Who carries it</span>
+      ${whoHtml(n.carried_by)}
     </section>
 
     ${n.variants && n.variants.length ? `<section class="panel"><span class="lbl">How it mutates — the new twist each story adds</span>

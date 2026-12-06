@@ -1685,7 +1685,24 @@ def api_audit():
     from engine.audit import report
     session = SessionLocal()
     try:
-        return report(session)
+        out = report(session)
+        try:
+            from engine.narrative_posts import status
+            out["narrative_posts"] = status(session)
+        except Exception as e:
+            out["narrative_posts"] = {"error": str(e)[:120]}
+        return out
+    finally:
+        session.close()
+
+
+@app.get("/api/communities")
+def api_communities(days: int = 14):
+    """The community map (step 3): communities of the people carrying narratives, how they link, what each carries."""
+    from engine.communities import overview
+    session = SessionLocal()
+    try:
+        return overview(session, days=max(1, min(60, days)))
     finally:
         session.close()
 

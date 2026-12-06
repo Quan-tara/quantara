@@ -77,6 +77,19 @@ h2 { font-size: 13px; letter-spacing: .08em; text-transform: uppercase; color: v
     <div id="spill"><div class="empty">Loading…</div></div>
   </div>
 </div>
+<div class="wrap" style="margin-top:16px">
+  <div class="panel">
+    <h2>Communities — who carries the narratives</h2>
+    <p class="lead" style="font-size:13px">Everyone who posted a narrative on Bluesky, grouped by whom they follow (Leiden community detection).
+      Bigger circles = more people; thicker lines = more people in the two follow the same accounts. A narrative that jumps to a new community has crossed over.</p>
+    <svg id="cm" style="width:100%;height:440px;display:block;border:1px solid var(--border);border-radius:8px" role="img" aria-label="Map of communities"></svg>
+    <div class="mono" id="cm-when" style="margin-top:8px"></div>
+  </div>
+  <div class="panel">
+    <h2>Each community</h2>
+    <div id="cm-list"><div class="empty">Loading…</div></div>
+  </div>
+</div>
 <div class="tip" id="tip"></div>
 
 <script>
@@ -311,6 +324,41 @@ function spill() {
   document.getElementById("spill").innerHTML = sp.length ? sp.slice().reverse().map(s => `<div class="item"><b>${esc(s.brand)}</b> joined <span style="color:${COLORS[s.theme] || "inherit"}">${esc(lbl(s.theme))}</span> after <b>${esc(s.after)}</b>${s.hours_after ? ` (${s.hours_after} h later)` : ""}<br><span class="mono">${when(s.at)}</span></div>`).join("")
     : `<div class="empty">No spillover in this period.</div>`;
 }
+
+async function loadCommunities() {
+  let d; try { d = await (await fetch("/api/communities")).json(); } catch (e) { d = null; }
+  const list = document.getElementById("cm-list"), svg = d3.select("#cm");
+  if (!d || !d.ready || !d.communities.length) {
+    list.innerHTML = `<div class="empty">The map is being built: ${d ? d.accounts : 0} people found so far. Communities appear once about 40 of them have their follows read.</div>`;
+    return;
+  }
+  document.getElementById("cm-when").textContent = `${d.last_run.communities} communities among ${d.last_run.accounts} people · ${d.last_run.method} · modularity ${d.last_run.quality} · ${when(d.last_run.ts)}`;
+  const pal = ["#c4b5fd", "#00c8f0", "#ffb300", "#00e676", "#ff7ab6", "#4dd0e1", "#ff3d5a", "#b388ff", "#f8faff", "#7a95b8"];
+  const col = new Map(d.communities.map((c, i) => [c.id, pal[i % pal.length]]));
+  list.innerHTML = d.communities.map(c => `<div class="item"><b style="color:${col.get(c.id)}">${esc(c.name)}</b> <span class="mono">${c.size} people</span>
+      ${c.about ? `<br><span style="color:var(--muted)">${esc(c.about)}</span>` : ""}
+      ${c.homophily != null ? `<br><span class="mono">${Math.round(c.homophily * 100)}% of their follows stay inside${c.lift ? ` (${c.lift}× its size)` : ""}</span>` : ""}
+      ${c.follows.length ? `<br><span class="mono">follow: ${c.follows.map(f => "@" + esc(f.handle)).join(", ")}</span>` : ""}
+      ${c.narratives.length ? `<br>${c.narratives.map(n => `<a href="/n/${n.id}">“${esc(n.name)}”</a> <span class="mono">${n.authors}</span>`).join(" · ")}` : ""}</div>`).join("");
+  const W = svg.node().clientWidth || 700, H = 440;
+  svg.attr("viewBox", `0 0 ${W} ${H}`);
+  const nodes = d.communities.map(c => ({ ...c })), byId = new Map(nodes.map(n => [n.id, n]));
+  const links = d.links.filter(l => byId.has(l.a) && byId.has(l.b)).map(l => ({ source: l.a, target: l.b, w: l.ties }));
+  const r = n => 8 + 3 * Math.sqrt(n.size), mw = Math.max(1, ...links.map(l => l.w));
+  const sim = d3.forceSimulation(nodes).force("link", d3.forceLink(links).id(n => n.id).distance(120).strength(l => 0.2 + 0.6 * l.w / mw))
+    .force("charge", d3.forceManyBody().strength(-260)).force("center", d3.forceCenter(W / 2, H / 2))
+    .force("collide", d3.forceCollide().radius(n => r(n) + 14));
+  const L = svg.append("g").selectAll("line").data(links).join("line").attr("stroke", "#2a3a55").attr("stroke-width", l => 1 + 6 * l.w / mw);
+  const G = svg.append("g").selectAll("g").data(nodes).join("g");
+  G.append("circle").attr("r", r).attr("fill", n => col.get(n.id)).attr("fill-opacity", .85);
+  G.append("text").text(n => n.name).attr("text-anchor", "middle").attr("dy", n => r(n) + 13).attr("fill", "var(--text)").attr("font-size", 11);
+  sim.on("tick", () => {
+    nodes.forEach(n => { n.x = Math.max(r(n), Math.min(W - r(n), n.x)); n.y = Math.max(r(n), Math.min(H - r(n) - 14, n.y)); });
+    L.attr("x1", l => l.source.x).attr("y1", l => l.source.y).attr("x2", l => l.target.x).attr("y2", l => l.target.y);
+    G.attr("transform", n => `translate(${n.x},${n.y})`);
+  });
+}
+loadCommunities();
 
 document.getElementById("days").onchange = e => start(+e.target.value);
 start(3);

@@ -208,7 +208,12 @@ async function renderYou() {
   const sectorLine = dev != null ? `<div class="sub">Your category, ${esc(sx.label)}: drama is <b class="${dev > 2.5 ? "pressure" : dev < -2.5 ? "calm" : ""}">${Math.abs(dev) < 0.5 ? "at its normal level" : `${Math.abs(dev).toFixed(1)} points ${dev > 0 ? "above" : "below"} its normal level`}</b> (last 7 days).</div>` : "";
   const sp = d.spots;
   const spotLine = sp && sp.spotters ? `<div class="sub">🔍 <b class="${sp.open ? "watch" : ""}">${sp.spotters} player${sp.spotters === 1 ? "" : "s"}</b> spotted trouble brewing at ${esc(brand)} in the last 14 days${sp.card_sid ? ` · <a href="/story/${encodeURIComponent(sp.card_sid)}">see why</a>` : ""}</div>` : "";
-  el.innerHTML = sectorLine + spotLine + (list.length ? `<div class="sub"><b>${list.length}</b> live stor${list.length === 1 ? "y touches" : "ies touch"} you${list.some(s => s.match === "your brand") ? `, <b class="pressure">${list.filter(s => s.match === "your brand").length} naming your brand</b>` : ""}.</div>
+  const nx = d.narratives && d.narratives.narratives;
+  const narrLine = nx && nx.length ? `<div class="sub" style="margin-top:4px">Narratives around ${esc(brand)}:</div><div class="list">${nx.slice(0, 5).map(x =>
+    `<div class="li"><a href="/n/${x.id}">“${esc(x.name)}”</a><div class="m"><span class="tag ${x.how === "carries it" ? "hot" : ""}">${esc(x.how)}</span>
+      <span>${x.stories_7d} stories this week</span>${x.damage_20d != null ? `<span>cost brands ${x.damage_20d > 0 ? "+" : ""}${x.damage_20d.toFixed(1)}% vs market in 20 days</span>` : ""}
+      ${x.audience_overlap ? `<span>${Math.round(x.audience_overlap * 100)}% of your audience in its communities</span>` : ""}</div></div>`).join("")}</div>` : "";
+  el.innerHTML = sectorLine + spotLine + narrLine + (list.length ? `<div class="sub"><b>${list.length}</b> live stor${list.length === 1 ? "y touches" : "ies touch"} you${list.some(s => s.match === "your brand") ? `, <b class="pressure">${list.filter(s => s.match === "your brand").length} naming your brand</b>` : ""}.</div>
     <div class="list">${list.slice(0, 6).map(s => `<div class="li"><a href="/story/${encodeURIComponent(s.sid)}">${esc(s.title)}</a>
       <div class="m"><span class="tag ${s.match === "your brand" ? "hot" : ""}">${esc(s.match)}</span><span>score ${f1(s.score)}</span>${s.posts ? `<span>🦋 ${s.posts} posts</span>` : ""}${s.listed ? `<span class="tag on">listed</span>` : ""}</div></div>`).join("")}</div>`
     : `<div class="empty">No live stories touch ${esc(brand || sector)} right now. That's the calm case: nothing to cover against yet.</div>`);

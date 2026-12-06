@@ -1647,6 +1647,39 @@ def api_belief(bid: int):
         session.close()
 
 
+@app.get("/api/beliefs/{bid:int}/impact")
+def api_belief_impact(bid: int):
+    """Step 4: what the narrative has cost brands it reached (live + past cases), its pressure now, company responses."""
+    from engine.impact import for_belief
+    session = SessionLocal()
+    try:
+        out = for_belief(session, bid)
+        if out is None:
+            raise HTTPException(404, "no such narrative")
+        return out
+    finally:
+        session.close()
+
+
+@app.get("/api/narrative-index")
+def api_narrative_index(days: int = 7):
+    """The Food Reputation Index rebuilt on narratives (recorded next to the current one until it has proven itself)."""
+    from engine.impact import NarrativeIndexTick, status
+    import json as _j, time as _t
+    session = SessionLocal()
+    try:
+        ticks = (session.query(NarrativeIndexTick).filter(NarrativeIndexTick.ts >= _t.time() - max(1, min(days, 90)) * 86400)
+                 .order_by(NarrativeIndexTick.ts).all())
+        last = ticks[-1] if ticks else None
+        st = status(session)
+        return {"series": [[t.ts, t.value, t.total] for t in ticks],
+                "now": {"ts": last.ts, "value": last.value, "total": last.total, "normal": last.normal,
+                        "parts": _j.loads(last.parts or "[]")} if last else None,
+                "forward_test": st["forward_test"], "switched": st["switched"]}
+    finally:
+        session.close()
+
+
 @app.get("/api/beliefs/{bid:int}/bets")
 def api_belief_bets(bid: int, user_id: str = None):
     """The bets on one narrative (open first, then those settled in the last 3 weeks with their evidence)."""
@@ -1709,6 +1742,12 @@ def api_audit():
             out["news"] = news_status(session)
         except Exception as e:
             out["news"] = {"error": str(e)[:120]}
+        try:
+            from engine.impact import status as impact_status
+            out["impact"] = impact_status(session)
+        except Exception as e:
+            session.rollback()
+            out["impact"] = {"error": str(e)[:120]}
         return out
     finally:
         session.close()
@@ -2522,9 +2561,17 @@ def api_reputation_you(sector: str = None, brand: str = None):
         from engine.sectors import board as _sb
         sec = next((x for x in _sb(session)["sectors"] if x["sector"] == sector), None) if sector else None
         from engine.spots import for_brand as _spots_for
+        narr = None
+        if brand:
+            try:                                    # step 4: the live narratives carrying the brand or aimed at it
+                from engine.impact import exposure
+                narr = exposure(session, brand.strip()[:60])
+            except Exception as e:
+                session.rollback()
+                narr = {"error": str(e)[:120]}
         return {"stories": for_company(session, sector, (brand or "")[:60]),
                 "intent": for_brand(session, (brand or "")[:60]), "sector": sec,
-                "spots": _spots_for(session, brand) if brand else None}
+                "spots": _spots_for(session, brand) if brand else None, "narratives": narr}
     finally:
         session.close()
 

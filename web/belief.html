@@ -199,6 +199,32 @@ function lifeHtml(l) {
   return h;
 }
 
+function sgn(v) { return v == null ? "–" : (v > 0 ? "+" : "") + Number(v).toFixed(1) + "%"; }
+const STRAT = { deny: "denied it", diminish: "played it down", rebuild: "apologised / fixed it", bolster: "pointed to its record", attack: "attacked the accuser" };
+
+function impactHtml(x) {
+  if (!x) return `<div class="empty">Not measured yet.</div>`;
+  const d = x.damage, p = x.pressure;
+  const est = d.estimate_20d, own = d.own_cases;
+  const ys = Object.entries(d.by_year || {});
+  const resp = x.responses || [];
+  return `<div class="stats">
+      <div class="stat"><b style="color:${est != null && est < -1 ? "var(--red)" : "var(--text)"}">${sgn(est)}</b><span>expected share move vs the market, 20 trading days after it reaches a brand</span></div>
+      <div class="stat"><b>${own}</b><span>cases of this belief (${(d.live_hits || []).filter(h => h.ab20 != null).length} live, the rest since 2023)</span></div>
+      <div class="stat"><b>${sgn(d.family_estimate)}</b><span>its family (${esc(d.family || "other")}), ${d.family_cases} cases</span></div>
+      <div class="stat"><b>${p.stories_7d}</b><span>stories this week${p.communities ? ` · ${p.communities} communities` : ""}</span></div></div>
+    <div class="muted" style="font-size:12px">${own < 3 ? "Few cases of its own: the estimate leans on its family and on all cases (" + sgn(d.all_mean) + " on average, " + d.all_cases + " cases)."
+      : d.range ? `Its own cases average ${sgn(d.own_mean)} (likely between ${sgn(d.range[0])} and ${sgn(d.range[1])}).` : ""}</div>
+    ${ys.length ? `<div style="font-size:13px">By year: ${ys.map(([y, v]) => `<span class="chip">${esc(y)} ${sgn(v.mean)} <span class="muted">(${v.cases})</span></span>`).join(" ")}</div>` : ""}
+    ${(d.past_examples || []).length ? `<div class="list">${d.past_examples.map(e => `<div class="li"><span>${esc(e.belief)}</span>
+      <div class="m"><span>${esc(e.brand)}</span><span>${esc(e.day)}</span><span style="color:${e.ab20 < 0 ? "var(--red)" : "var(--green)"}">${sgn(e.ab20)} in 20 days</span></div></div>`).join("")}</div>` : ""}
+    ${(d.live_hits || []).length ? `<div style="font-size:13px">Brands it reached: ${d.live_hits.map(h => `<span class="chip">${esc(h.brand)} ${h.ab20 != null ? sgn(h.ab20) : h.ab5 != null ? sgn(h.ab5) + " (5d)" : `<span class="muted">${esc(h.day)}, waiting</span>`}</span>`).join(" ")}</div>` : ""}
+    ${resp.length ? `<div style="font-size:13px;display:grid;gap:4px"><span class="muted">Responses and corrections — did it survive them?</span>${resp.map(r =>
+      `<div>${r.kind === "company" ? `<b>${esc(r.brand || "The company")}</b> ${esc(STRAT[r.strategy] || "responded")}` : "<b>Correction</b>"}: ${esc(r.title)}
+        <span class="muted">${day(r.ts)}${r.after ? ` · it ${r.after} (${r.before7} stories the week before, ${r.after7} after)` : " · watching the week after"}</span></div>`).join("")}</div>` : ""}
+    <div class="muted" style="font-size:12px">Share move: beta-adjusted, against the S&P 500, for brands with a listed share. Own cases = past and live episodes that carried the same belief, pulled towards the family's average when there are few.</div>`;
+}
+
 async function load() {
   const id = location.pathname.split("/").pop();
   let n;
@@ -232,6 +258,11 @@ async function load() {
         <div class="stat"><b>${n.brand_count}</b><span>brands hit</span></div>
       </div>
       <div class="chart">${bars(n.per_day_14d || [])}</div>
+    </section>
+
+    <section class="panel">
+      <span class="lbl">What it costs brands</span>
+      <div id="impact"><div class="empty">Loading…</div></div>
     </section>
 
     <section class="panel">
@@ -274,6 +305,13 @@ async function load() {
         : `<div class="empty">No linked narrative right now.</div>`}
     </section>`;
   loadBets();
+  loadImpact(id);
+}
+
+async function loadImpact(id) {
+  let x = null;
+  try { const r = await fetch(`/api/beliefs/${encodeURIComponent(id)}/impact`); if (r.ok) x = await r.json(); } catch (e) { }
+  $("#impact").innerHTML = impactHtml(x);
 }
 load();
 </script>

@@ -526,8 +526,9 @@ class LearnedBrand(Base):
     hits       = Column(Integer, nullable=False, default=1)                    # separate stories seen
     first_seen = Column(Float, nullable=False)
     last_seen  = Column(Float, nullable=False)
-    status     = Column(String(8), nullable=False, default="watch")           # watch | active
+    status     = Column(String(8), nullable=False, default="watch")           # watch | active | rejected
     example    = Column(Text, nullable=True)
+    checked    = Column(Integer, nullable=True)                                # 1 = the AI confirmed a US food & drink brand
 
 
 class BrandAsk(Base):
@@ -538,6 +539,8 @@ class BrandAsk(Base):
     title  = Column(String(300), nullable=False, index=True)
     brand  = Column(String(60), nullable=True)
     ts     = Column(Float, nullable=False)
+    about  = Column(String(10), nullable=True)      # ridicule | trouble | other (v 2)
+    v      = Column(Integer, nullable=True)         # 2 = judged by meaning: a US food & drink brand only (6 Dec 2026)
 
 
 class AttentionItem(Base):
@@ -554,6 +557,7 @@ class AttentionItem(Base):
     size   = Column(Float, nullable=True)                      # views (video) or story score (ridicule)
     source = Column(String(80), nullable=True)                 # channel / outlet
     key    = Column(String(120), nullable=True, index=True)    # de-duplication (video id, story title)
+    v      = Column(Integer, nullable=True)                     # 2 = brand and kind judged by meaning (6 Dec 2026)
     days   = Column(Text, nullable=True)                       # emerging themes: JSON list of days it was seen
 
 

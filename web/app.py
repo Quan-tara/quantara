@@ -82,6 +82,10 @@ async def startup_event():
             "ALTER TABLE video_comments ADD COLUMN IF NOT EXISTS checked INTEGER",
             "UPDATE video_comments SET status = 'OLD' WHERE status = 'OK' AND checked IS NULL AND sid IS NOT NULL",
             "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username) WHERE username IS NOT NULL",
+            # 6 Dec 2026: narrative posts come from the stream, matched by meaning; meaning has no word-list reading
+            "ALTER TABLE narrative_posts ADD COLUMN IF NOT EXISTS sim DOUBLE PRECISION",
+            "ALTER TABLE narrative_posts ADD COLUMN IF NOT EXISTS explore INTEGER",
+            "ALTER TABLE meaning_ticks ALTER COLUMN words DROP NOT NULL",
         ]
         for _sql in _migrations:
             try:
@@ -94,6 +98,11 @@ async def startup_event():
 
         # Start narrative index collector (runs every 15 min in background)
         run_collector_loop()
+        try:                                   # 6 Dec 2026: every public Bluesky post, read by meaning (engine/stream)
+            from engine.stream import start as _stream_start
+            _stream_start()
+        except Exception as _se:
+            print(f"⚠️ stream reader not started: {_se}")
 
         session = SessionLocal()
         try:

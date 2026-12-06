@@ -155,7 +155,7 @@ function meaningHtml(m) {
       <div class="stat"><b>${pct(x.mockery)}${arrow(t.mockery)}</b><span>mocking the company</span></div>
       <div class="stat"><b>${pct(x.betrayal)}${arrow(t.betrayal)}</b><span>feel betrayed</span></div>
       <div class="stat"><b>${pct(x.action)}${arrow(t.action)}</b><span>say they will act or did</span></div></div>
-    ${m.by === "ai" ? `<div style="display:grid;gap:5px;max-width:520px">
+    <div style="display:grid;gap:5px;max-width:520px">
       ${hbar("anger", x.anger, "var(--red)")}${hbar("disgust", x.disgust, "var(--amber)")}${hbar("fear", x.fear, "#a78bfa")}
       ${hbar("sadness", x.sadness, "var(--accent)")}${hbar("amusement", x.amusement, "var(--green)")}${hbar("heat", x.arousal, "var(--narr)")}</div>
     <div style="font-size:13px;display:grid;gap:4px">
@@ -163,7 +163,7 @@ function meaningHtml(m) {
       ${morals.length ? `<div>It appeals to <b>${morals.map(k => MORAL[k]).join("</b> and <b>")}</b></div>` : ""}
       ${(x.groups || []).length ? `<div>${pct(x.identity)} speak as a group: ${x.groups.map(g => `<span class="chip">${esc(g)}</span>`).join(" ")}</div>` : ""}
       ${(x.actions || []).length ? `<div>What they say they'll do: ${x.actions.map(g => `<span class="chip" style="border:1px solid var(--red)">${esc(g)}</span>`).join(" ")}</div>` : ""}
-    </div>` : `<div class="muted" style="font-size:12px">Word count only — the AI reading was not available this time.</div>`}
+    </div>
     ${m.example ? `<div class="muted" style="font-size:13px">e.g. “${esc(m.example.slice(0, 220))}”</div>` : ""}
     <div class="muted" style="font-size:12px">From ${m.posts} posts about it in the last 3 days · ▲ rising over the last readings</div>`;
 }

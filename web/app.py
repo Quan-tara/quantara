@@ -1720,7 +1720,8 @@ def api_belief_bets(bid: int, user_id: str = None):
         if not any(b.get("status") == "OPEN" for b in out):
             b = _resolve(session, bid)
             note = why_none(session, _summary(session, b, _t.time())["stories"]) if b else None
-        return {"bets": out, "no_bets": note}
+        from engine.narrative_bets import cancelled
+        return {"bets": out, "no_bets": note, "cancelled": cancelled(session, bid)}
     finally:
         session.close()
 

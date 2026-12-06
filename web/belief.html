@@ -127,6 +127,7 @@ async function loadBets() {
   box.innerHTML = d.bets.length ? `<div class="list">${d.bets.map(betHtml).join("")}</div>
       <div class="muted" style="font-size:12px">Brand and story bets are settled from news stories only. The community bet counts only people who were on the map before it opened. A YES pays only after a second AI model confirms what decided it.</div>`
     : `<div class="empty">${esc(d.no_bets || "No bets on this narrative right now.")}</div>`;
+  if (d.cancelled) box.innerHTML += `<div class="muted" style="font-size:12px">${d.cancelled} earlier bet${d.cancelled === 1 ? " was" : "s were"} cancelled and all stakes returned.</div>`;
 }
 
 function bars(v) {

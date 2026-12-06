@@ -259,6 +259,13 @@ def constellation(session, days=7, now=None):
         seen_b[bid]["stories"] += 1
         links.append({"source": "s:" + sid, "target": f"n:{bid}", "kind": "belief"})
     nodes += list(seen_b.values())
+    try:                                                  # constellations (6 Dec 2026): narratives close in meaning
+        from engine.beliefs import constellation as _const
+        for l in _const(session, days=days)["links"]:
+            if l["kind"] == "meaning" and l["a"] in seen_b and l["b"] in seen_b:
+                links.append({"source": f"n:{l['a']}", "target": f"n:{l['b']}", "kind": "related", "value": l["value"]})
+    except Exception:
+        pass
     out = {"days": days, "frames": [{"ts": f["ts"], "themes": f["themes"], "stories": f["stories"]} for f in frames],
            "nodes": nodes, "links": links, "spillover": spillover(frames, stories)}
     _CACHE[key] = (now, out)

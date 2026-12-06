@@ -583,6 +583,16 @@ def collect_all_arenas():
         _miss_check()
     except Exception as e:
         print(f"❌ miss check error: {e}")
+    try:                                         # 6 Dec 2026: automatic checks by a second model (once a day)
+        from db.database import SessionLocal as _SL
+        from engine.audit import run as _audit
+        _s = _SL()
+        try:
+            _audit(_s)
+        finally:
+            _s.close()
+    except Exception as e:
+        print(f"❌ automatic checks error: {e}")
     try:                                         # 29 Nov 2026: 3 years of past trouble stories for the tip test (background)
         from engine.news_history import resume as _news_history
         _news_history()

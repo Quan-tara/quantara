@@ -12,9 +12,15 @@ Each narrative ("belief" in the code: the table name Narrative is already taken 
   family   the perennial story it belongs to (engine/storydna.FAMILIES)
   links    every story that carries it, with the brand and the new twist it adds (variant = Shiller's mutation)
 
-How: once per index reading (about every 30 min), the counting food stories that have not been read yet go to the
-AI in batches of BATCH headlines, together with the live narratives. For each headline it answers: carries live
-narrative X / starts a new one / carries none (store hours, recipes…). One call does extraction and matching.
+How (6 Dec 2026, framework layer A — "find by measuring, name by AI"):
+  1. EXTRACT: the stories not read yet go to the AI in batches of BATCH headlines. For each it answers only: does it
+     carry a narrative, and if so, the belief in one brand-free sentence (+ name, action, family, twist). The AI no
+     longer matches stories to narratives — that is where duplicates and splits came from.
+  2. ASSIGN: the belief sentence is embedded (engine/embed). It joins the live narrative whose centre is nearest, if
+     the similarity reaches the join threshold; otherwise it starts a new narrative. The centre is the mean of its
+     stories' belief sentences, so it moves as the narrative mutates.
+  3. MERGE: two narratives whose centres come closer than the merge threshold are one belief: the smaller joins.
+  The thresholds are set automatically from a second AI model's judgements of story pairs (engine/audit), never by hand.
 
 Safety (nothing else depends on this):
   • own tables (beliefs, belief_links); existing tables untouched
@@ -28,7 +34,7 @@ import os
 import re
 import time
 
-from sqlalchemy import Column, Float, Integer, String, func
+from sqlalchemy import Column, Float, Integer, String, Text, func
 
 from db.database import Base
 
@@ -36,7 +42,10 @@ BATCH = 20
 DAILY_CALLS = 40
 MAX_CALLS_PER_RUN = 3
 LIVE_DAYS = 30
-PROMPT_V = 2          # bump when the prompt changes: everything read with an older prompt is read again (once)
+PROMPT_V = 3          # 3 = extracted + assigned by meaning (6 Dec 2026)
+RESET_BELOW = 2       # links read with a prompt older than this are read again (once); v2 AI-matched links are kept
+JOIN = 0.80           # default similarity to join a narrative, until engine/audit has calibrated one
+MERGE_GAP = 0.06      # two narratives merge at join threshold + this
 
 
 class Belief(Base):
@@ -50,6 +59,8 @@ class Belief(Base):
     first_ts    = Column(Float, nullable=False)
     last_ts     = Column(Float, nullable=False, index=True)
     merged_into = Column(Integer, nullable=True)
+    centroid    = Column(Text, nullable=True)       # mean meaning of its stories' belief sentences (engine/embed)
+    n_vec       = Column(Integer, nullable=True)    # how many sentences the centroid averages
 
 
 class BeliefLink(Base):
@@ -65,6 +76,9 @@ class BeliefLink(Base):
     weight    = Column(Float, nullable=True)
     variant   = Column(String(140), nullable=True)
     v         = Column(Integer, nullable=True)
+    extract   = Column(Text, nullable=True)        # JSON: the belief this headline carries {belief, name, action, family}
+    assigned  = Column(Integer, nullable=True)     # 1 = matched by meaning (or carries none); None + extract = waiting
+    sim       = Column(Float, nullable=True)       # similarity to its narrative's centre when it joined
 
 
 _calls = {"day": None, "n": 0}
@@ -81,46 +95,26 @@ def _budget(now):
     return DAILY_CALLS - _calls["n"]
 
 
-_PROMPT = """You map US food & drink news to the economic narratives (in Robert Shiller's sense) that people believe and retell.
-A narrative is a belief about how things are, not about one company, that implies what people should do.
-Example: name "Greedy price hikes", claim "Food companies use inflation as cover to raise prices more than costs", action "switch to store brands".
-
-Live narratives:
-{live}
+_PROMPT = """You read US food & drink headlines and say which economic narrative each one carries, in Robert Shiller's sense:
+a belief people retell about how things are, not about one company, that implies what people should do.
+Example: belief "Food companies use inflation as cover to raise prices more than their costs", name "Greedy price hikes",
+action "switch to store brands", family "prices".
 
 Headlines:
 {heads}
 
-For each headline answer with:
-- narrative: the key of the live narrative it carries (e.g. "b3"), or "new" if it carries a narrative not listed, or "none" if it carries none.
-  "none" for: store hours, recipes, deals, menu news, plain business news, and ROUTINE recall or outbreak notices that only report
-  a product, a pathogen or an allergen. A recall or outbreak carries a narrative only when the headline frames a belief about who is
-  to blame or what it says about the system (e.g. "regulators let unsafe meat through", "toddler food is not safe", "big brands hide problems").
-  "Food gets recalled" or "food can be contaminated" is NOT a narrative.
-- if "new": name (2-4 words), claim (one sentence, about the industry or a kind of company, naming no brand), action (what it tells people to do,
-  max 8 words), family (one of: prices, shrinkflation, safety, boycott, workers, change, health, service, other)
-- variant: the new twist this headline adds to the narrative (max 10 words), or "" if none
-A claim must be something people could argue about, not a neutral fact.
-Use a live narrative whenever the belief is the same, even if the brand or the details differ. Two new headlines with the same belief get the same name.
-Answer JSON only: {{"items": [{{"id": 1, "narrative": "b3", "variant": ""}}, {{"id": 2, "narrative": "new", "name": "", "claim": "", "action": "", "family": "", "variant": ""}}]}}"""
-
-
-def _live(session, now):
-    """Live narratives for the prompt: seen in the last LIVE_DAYS, most carriers first (max 40)."""
-    rows = (session.query(Belief.id, Belief.name, Belief.claim, func.count(BeliefLink.id))
-            .outerjoin(BeliefLink, BeliefLink.belief_id == Belief.id)
-            .filter(Belief.merged_into.is_(None), Belief.last_ts >= now - LIVE_DAYS * 86400)
-            .group_by(Belief.id, Belief.name, Belief.claim).order_by(func.count(BeliefLink.id).desc()).limit(40).all())
-    return rows
-
-
-def _words(t):
-    return {w for w in re.findall(r"[a-z]{4,}", (t or "").lower())}
-
-
-def _same(a, b):
-    wa, wb = _words(a), _words(b)
-    return bool(wa and wb) and len(wa & wb) / len(wa | wb) >= 0.5
+For each headline:
+- carries: false for store hours, recipes, deals, menu news, plain business news, and ROUTINE recall or outbreak notices that only
+  report a product, a pathogen or an allergen. A recall or outbreak carries a narrative only when the headline frames a belief about
+  who is to blame or what it says about the system (e.g. "regulators let unsafe meat through", "big brands hide problems").
+- if carries is true:
+  belief: one sentence, the belief as people would retell it, about the industry or a kind of company, naming NO brand.
+          Something people could argue about, not a neutral fact. Write it in general words, so that headlines with the same belief
+          get nearly the same sentence.
+  name: 2-4 words naming that belief; action: what it tells people to do (max 8 words);
+  family: one of prices, shrinkflation, safety, boycott, workers, change, health, service, other;
+  variant: the new twist this headline adds (max 10 words), or "".
+Answer JSON only: {{"items": [{{"id": 1, "carries": true, "belief": "", "name": "", "action": "", "family": "", "variant": ""}}, {{"id": 2, "carries": false}}]}}"""
 
 
 BACKFILL_DAYS = 14
@@ -144,7 +138,7 @@ def _backfill_rows(session, now):
 def _reset_if_old(session):
     """Narratives read with an older prompt are dropped once, so the whole history is read again with the current
     prompt (recorded-only data in its own tables — nothing else depends on it)."""
-    if session.query(BeliefLink.id).filter((BeliefLink.v.is_(None)) | (BeliefLink.v < PROMPT_V)).first():
+    if session.query(BeliefLink.id).filter((BeliefLink.v.is_(None)) | (BeliefLink.v < RESET_BELOW)).first():
         n = session.query(BeliefLink).delete()
         session.query(Belief).delete()
         session.commit()
@@ -193,6 +187,11 @@ def record(session, rows, now=None, ask=None):
         pass
     if not todo:
         try:
+            assign(session, now)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ narrative matching: {e}")
+        try:
             tick(session, now, ask)
         except Exception as e:
             session.rollback()
@@ -206,14 +205,10 @@ def record(session, rows, now=None, ask=None):
         batch = todo[k * BATCH:(k + 1) * BATCH]
         if not batch or _budget(now) <= 0:
             break
-        live = _live(session, now)
-        keys = {f"b{b.id}": b.id for b in live}
-        prompt = _PROMPT.format(
-            live="\n".join(f'{key}: {b.name} — {b.claim}' for key, b in zip(keys, live)) or "(none yet)",
-            heads="\n".join(f'{i + 1}. [{r.get("company") or "?"}] {r["title"][:200]}' for i, r in enumerate(batch)))
+        prompt = _PROMPT.format(heads="\n".join(f'{i + 1}. [{r.get("company") or "?"}] {r["title"][:200]}' for i, r in enumerate(batch)))
         _calls["n"] += 1
         try:
-            res = ask(prompt, max_tokens=150 + 70 * len(batch))
+            res = ask(prompt, max_tokens=150 + 90 * len(batch))
         except Exception:
             res = None
         items = {}
@@ -224,45 +219,182 @@ def record(session, rows, now=None, ask=None):
                 continue
         if not items:
             break                                    # AI down or over quota: try again next reading
-        fresh = []                                   # new narratives made in this batch: [(Belief, name, claim)]
         for i, r in enumerate(batch):
             x = items.get(i + 1)
             if not isinstance(x, dict):
                 continue
-            nk = str(x.get("narrative") or "").strip().lower()
-            bid = None
-            if nk in keys:
-                bid = keys[nk]
-            elif nk == "new" and (x.get("claim") or "").strip():
-                name, claim = str(x.get("name") or "").strip()[:60], str(x.get("claim")).strip()[:240]
-                twin = next((b for b, nm, cl in fresh if nm.lower() == name.lower() or _same(cl, claim)), None)
-                if twin is None:
-                    fam = str(x.get("family") or "").strip().lower()
-                    twin = Belief(name=name or claim[:40], claim=claim, action=str(x.get("action") or "").strip()[:140] or None,
-                                  family=fam if fam in FAMILIES else "other", first_ts=now, last_ts=now)
-                    session.add(twin)
-                    session.flush()
-                    fresh.append((twin, name, claim))
-                bid = twin.id
-            if bid:
-                b_ = session.query(Belief).filter(Belief.id == bid).first()
-                ts_ = float(r.get("ts") or now)
-                b_.last_ts, b_.first_ts = max(b_.last_ts, ts_), min(b_.first_ts, ts_)
-            ts = float(r.get("ts") or now)
-            session.add(BeliefLink(sid=str(r["sid"])[:16], belief_id=bid, ts=ts, brand=(r.get("company") or "")[:80] or None,
-                                   title=r["title"][:240], weight=round(float(r.get("weighted") or 0), 2),
-                                   variant=(str(x.get("variant") or "").strip()[:140] or None), v=PROMPT_V))
+            belief = str(x.get("belief") or "").strip()[:240] if x.get("carries") else ""
+            ext = None
+            if belief:
+                fam = str(x.get("family") or "").strip().lower()
+                ext = json.dumps({"belief": belief, "name": str(x.get("name") or "").strip()[:60] or belief[:40],
+                                  "action": str(x.get("action") or "").strip()[:140] or None,
+                                  "family": fam if fam in FAMILIES else "other"})
+            session.add(BeliefLink(sid=str(r["sid"])[:16], belief_id=None, ts=float(r.get("ts") or now),
+                                   brand=(r.get("company") or "")[:80] or None, title=r["title"][:240],
+                                   weight=round(float(r.get("weighted") or 0), 2),
+                                   variant=(str(x.get("variant") or "").strip()[:140] or None) if belief else None,
+                                   v=PROMPT_V, extract=ext, assigned=None if ext else 1))
             done += 1
         session.flush()
     if done:
         session.commit()
         print(f"💭 narratives: {done} stor{'y' if done == 1 else 'ies'} read")
     try:
+        n_as = assign(session, now)
+        if n_as:
+            print(f"💭 narratives: {n_as} stor{'y' if n_as == 1 else 'ies'} matched by meaning")
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ narrative matching: {e}")
+    try:
         tick(session, now, ask)
     except Exception as e:
         session.rollback()
         print(f"⚠️ narrative epidemic: {e}")
     return done
+
+
+# ───────────────────────── matching by meaning (6 Dec 2026) ─────────────────────────
+def thresholds(session):
+    """(join, merge): calibrated by engine/audit from a second model's judgements, else the defaults."""
+    try:
+        from engine.audit import calibrated_join
+        j = calibrated_join(session)
+    except Exception:
+        j = None
+    j = j or JOIN
+    return j, min(0.97, j + MERGE_GAP)
+
+
+def _vec(b):
+    from engine.embed import _unpack
+    return _unpack(b.centroid) if b.centroid else None
+
+
+def _set_vec(b, v, n):
+    from engine.embed import _pack
+    b.centroid, b.n_vec = _pack(v), n
+
+
+def _seed_centroids(session, live):
+    """Narratives made before 6 Dec have no centre yet: it starts from their name and claim."""
+    from engine.embed import embed
+    need = [b for b in live if not b.centroid]
+    if not need:
+        return
+    got = embed(session, [f"{b.name}: {b.claim}" for b in need])
+    for b in need:
+        v = got.get(f"{b.name}: {b.claim}")
+        if v:
+            _set_vec(b, v, 1)
+
+
+def assign(session, now=None):
+    """Waiting stories join the nearest live narrative by meaning, or start a new one. Returns how many were placed.
+    Nothing is guessed: a story whose sentence could not be embedded waits for the next run."""
+    from engine.embed import embed, cos, norm
+    now = now or time.time()
+    waiting = session.query(BeliefLink).filter(BeliefLink.assigned.is_(None), BeliefLink.extract.isnot(None)).order_by(BeliefLink.ts).limit(200).all()
+    if not waiting:
+        return 0
+    join, _ = thresholds(session)
+    live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - LIVE_DAYS * 86400).all()
+    _seed_centroids(session, live)
+    cands = [(b, _vec(b)) for b in live if b.centroid]
+    ex = {l.id: json.loads(l.extract) for l in waiting}
+    vecs = embed(session, [e["belief"] for e in ex.values()])
+    done = 0
+    for l in waiting:
+        e = ex[l.id]
+        v = vecs.get(e["belief"])
+        if v is None:
+            continue
+        best, sim = None, -1.0
+        for b, c in cands:
+            x = cos(v, c)
+            if x > sim:
+                best, sim = b, x
+        if best is None or sim < join:
+            best = Belief(name=e["name"], claim=e["belief"], action=e.get("action"), family=e.get("family") or "other",
+                          first_ts=l.ts, last_ts=l.ts)
+            session.add(best)
+            session.flush()
+            _set_vec(best, v, 1)
+            cands.append((best, v))
+            sim = 1.0
+        else:
+            c, n = _vec(best), best.n_vec or 1
+            nv = norm([a * n + b_ for a, b_ in zip(c, v)])
+            _set_vec(best, nv, n + 1)
+            cands = [(b, nv if b is best else cc) for b, cc in cands]
+            best.first_ts, best.last_ts = min(best.first_ts, l.ts), max(best.last_ts, l.ts)
+        l.belief_id, l.assigned, l.sim = best.id, 1, round(sim, 4)
+        done += 1
+    session.flush()
+    merged = merge_close(session, now)
+    session.commit()
+    if merged:
+        print(f"💭 narratives: {merged} merged (same belief by meaning)")
+    return done
+
+
+def merge_close(session, now=None):
+    """Narratives whose centres are closer than the merge threshold are one belief: the smaller joins the bigger."""
+    from engine.embed import cos, norm
+    now = now or time.time()
+    _, mrg = thresholds(session)
+    live = [b for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - LIVE_DAYS * 86400,
+                                                    Belief.centroid.isnot(None)).all()]
+    n_m = 0
+    gone = set()
+    for i, a in enumerate(live):
+        for b in live[i + 1:]:
+            if a.id in gone or b.id in gone:
+                continue
+            va, vb = _vec(a), _vec(b)
+            if cos(va, vb) >= mrg:
+                big, small = (a, b) if (a.n_vec or 1) >= (b.n_vec or 1) else (b, a)
+                na, nb = big.n_vec or 1, small.n_vec or 1
+                _set_vec(big, norm([x * na + y * nb for x, y in zip(_vec(big), _vec(small))]), na + nb)
+                small.merged_into = big.id
+                big.first_ts, big.last_ts = min(big.first_ts, small.first_ts), max(big.last_ts, small.last_ts)
+                gone.add(small.id)
+                n_m += 1
+    if n_m:
+        session.flush()
+    return n_m
+
+
+def constellation(session, now=None, days=14, min_sim=0.6):
+    """Shiller's constellations: which live narratives sit close in meaning or hit the same brands in the same weeks.
+    → {"nodes": [{id, name, family, stories}], "links": [{a, b, kind: "meaning"|"brands", value}]}"""
+    from engine.embed import cos
+    now = now or time.time()
+    _, mrg = thresholds(session)
+    live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.last_ts >= now - days * 86400).all()
+    brands, count = {}, {}
+    for bid, br in (session.query(BeliefLink.belief_id, BeliefLink.brand)
+                    .filter(BeliefLink.ts >= now - days * 86400, BeliefLink.belief_id.isnot(None)).all()):
+        r = _resolve(session, bid)
+        if not r:
+            continue
+        count[r.id] = count.get(r.id, 0) + 1
+        if br:
+            brands.setdefault(r.id, set()).add(br.lower())
+    live = [b for b in live if count.get(b.id)]
+    nodes = [{"id": b.id, "name": b.name, "family": b.family, "stories": count[b.id]} for b in live]
+    links = []
+    for i, a in enumerate(live):
+        for b in live[i + 1:]:
+            if a.centroid and b.centroid:
+                x = cos(_vec(a), _vec(b))
+                if min_sim <= x < mrg:
+                    links.append({"a": a.id, "b": b.id, "kind": "meaning", "value": round(x, 3)})
+            shared = sorted((brands.get(a.id) or set()) & (brands.get(b.id) or set()))
+            if shared:
+                links.append({"a": a.id, "b": b.id, "kind": "brands", "value": len(shared), "brands": shared[:6]})
+    return {"nodes": nodes, "links": links, "min_sim": min_sim, "merge_at": mrg}
 
 
 # ───────────────────────────── reading it back ─────────────────────────────
@@ -409,6 +541,10 @@ def merge(session, from_id, into_id):
         raise ValueError("Already the same narrative")
     a.merged_into = b.id
     b.first_ts, b.last_ts = min(a.first_ts, b.first_ts), max(a.last_ts, b.last_ts)
+    if a.centroid and b.centroid:                     # the centre now averages both
+        from engine.embed import norm
+        na, nb = a.n_vec or 1, b.n_vec or 1
+        _set_vec(b, norm([x * na + y * nb for x, y in zip(_vec(a), _vec(b))]), na + nb)
     session.commit()
     return {"merged": a.id, "into": b.id}
 
@@ -418,7 +554,7 @@ def detach(session, sid):
     l = session.query(BeliefLink).filter(BeliefLink.sid == sid[:16]).first()
     if not l:
         raise LookupError("Story not read yet")
-    l.belief_id, l.variant = None, None
+    l.belief_id, l.variant, l.assigned = None, None, 1      # never matched again
     session.commit()
     return {"detached": sid}
 
@@ -513,15 +649,14 @@ BIG_US = ["Walmart", "Kroger", "Costco", "Target", "Aldi", "Albertsons", "Whole 
 _CONSOLIDATE = """These are the live economic narratives (beliefs people retell) we track in US food & drink:
 {items}
 
-1. Which of them are the SAME belief told twice (same claim, maybe different words or examples)? Only pairs you are sure about.
-2. For each narrative, which brands from this list are most exposed — the most likely next targets of the same belief — and are not
+For each narrative, which brands from this list are most exposed — the most likely next targets of the same belief — and are not
    carriers yet? Pick 0 to 4, only brands where the belief really fits their business (a grocery-price belief fits grocers, not burger chains).
    Brands: {brands}
-Answer JSON only: {{"same": [[id, id]], "exposed": {{"id": ["Brand", "Brand"]}}}}"""
+Answer JSON only: {{"exposed": {{"id": ["Brand", "Brand"]}}}}"""
 
 
 def consolidate(session, now, ask=None):
-    """One AI call per snapshot: merge narratives that are the same belief, and name the exposed brands for each.
+    """One AI call per snapshot: name the exposed brands for each narrative (merging is done by meaning, merge_close).
     Returns {belief id: [exposed brands]} or None (AI unavailable / over budget → the theme-based fallback is used)."""
     if _budget(now) <= 0:
         return None
@@ -544,19 +679,6 @@ def consolidate(session, now, ask=None):
         res = None
     if not isinstance(res, dict):
         return None
-    ids = {b.id for b in live}
-    for pair in res.get("same") or []:
-        try:
-            a, c = int(pair[0]), int(pair[1])
-        except Exception:
-            continue
-        if a in ids and c in ids and a != c:
-            big, small = (a, c) if summ[a]["stories"] >= summ[c]["stories"] else (c, a)
-            try:
-                merge(session, small, big)
-                print(f"💭 narratives: merged #{small} into #{big} (same belief)")
-            except (LookupError, ValueError):
-                pass
     lower = {x.lower(): x for x in pool}
     out = {}
     for k, v in (res.get("exposed") or {}).items():
@@ -572,6 +694,12 @@ def consolidate(session, now, ask=None):
 def tick(session, now=None, ask=None):
     """Snapshot of every live narrative every TICK_EVERY_S. Returns how many were stored."""
     now = now or time.time()
+    try:                         # a newly calibrated threshold can bring two narratives together without new stories
+        if merge_close(session, now):
+            session.commit()
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ narrative merge: {e}")
     last = session.query(func.max(BeliefTick.ts)).scalar()
     if last and now - last < TICK_EVERY_S - 300:
         return 0

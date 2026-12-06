@@ -7,6 +7,7 @@ bets (engine/story_market: the bet id is the market's sid, side GROW = YES, FADE
   next      "Will <narrative> hit <brand> within 7 days?"  — one per brand the narrative is exposed to
   newbrand  "Will <narrative> reach a brand it hasn't hit yet within 7 days?"
   spread    "Will <narrative> have more new stories in the next 7 days than in the last 7?"
+  cross     "Will <narrative> reach a new community within 7 days?"  (engine/communities; step 3)
 
 Settled from news only (stories matched to the narrative by meaning, engine/beliefs), never from social posts, so
 players cannot make a bet win by posting. Before a YES is paid, the second AI model (engine/audit) confirms that the
@@ -32,11 +33,13 @@ NEXT_PER_NARRATIVE = 3
 MIN_STORIES = 4               # a narrative needs this many stories in 14 days to get bets
 MIN_HISTORY = 20
 GRACE = 2 * 86400            # the second model down at the close: wait this long, then the first model's matching stands
-DEFAULT_YES = {"next": 0.15, "newbrand": 0.35, "spread": 0.40}
+DEFAULT_YES = {"next": 0.15, "newbrand": 0.35, "spread": 0.40, "cross": 0.25}
+CROSS_MIN_AUTHORS = 10        # mapped people carrying it in 14 days before a cross-over bet opens
 
 QUESTION = {"next": "Will “{name}” hit {brand} within 7 days?",
             "newbrand": "Will “{name}” reach a brand it hasn't hit yet within 7 days?",
-            "spread": "Will “{name}” have more new stories in the next 7 days than in the last 7 ({base})?"}
+            "spread": "Will “{name}” have more new stories in the next 7 days than in the last 7 ({base})?",
+            "cross": "Will “{name}” reach a new community within 7 days?"}
 
 
 class NarrativeBet(Base):
@@ -44,7 +47,7 @@ class NarrativeBet(Base):
 
     id          = Column(String(16), primary_key=True)        # also the market sid (story_market tables)
     belief_id   = Column(Integer, nullable=False, index=True)
-    kind        = Column(String(10), nullable=False)          # next | newbrand | spread
+    kind        = Column(String(10), nullable=False)          # next | newbrand | spread | cross
     brand       = Column(String(80), nullable=True)           # next: the brand
     question    = Column(String(240), nullable=False)
     opened_at   = Column(Float, nullable=False)
@@ -142,6 +145,8 @@ def model_chance(session, kind, summary, n_exposed=1):
     trend = max(0.3, min(3.0, (1 + max(-0.5, min(0.5, growth))) ** 7))
     if kind == "spread":
         m = _poisson_above(last7, max(0.2, last7 * trend))
+    elif kind == "cross":
+        m = 1 - math.exp(-max(0.1, (summary.get("crossings_14d") or 0) / 2.0) * min(trend, 2.0))
     else:
         # brands hit for the first time in the last 14 days → expected new brands next week
         new_per_week = max(0.1, (summary.get("new_brands_14d") or 0) / 2.0) * min(trend, 2.0)
@@ -184,6 +189,10 @@ def open_bets(session, now=None):
         last7 = sum((x.get("per_day_14d") or [0] * 14)[-7:])
         exposed = [e for e in (n.get("exposed") or []) if _norm(e) not in x["all_brands"]][:NEXT_PER_NARRATIVE]
         plan = [("spread", None), ("newbrand", None)] + [("next", e) for e in exposed]
+        cx = _cross_state(session, b.id, now)
+        if cx and cx["authors"] >= CROSS_MIN_AUTHORS:
+            plan.append(("cross", None))
+            x["crossings_14d"] = cx["crossings_14d"]
         for kind, brand in plan:
             if (kind, _norm(brand)) in have or open_n + made >= MAX_OPEN:
                 continue
@@ -192,7 +201,7 @@ def open_bets(session, now=None):
             session.add(NarrativeBet(id=_id(b.id, kind, brand, now), belief_id=b.id, kind=kind, brand=brand, question=q[:240],
                                      opened_at=now, closes_at=now + DAYS * 86400, status="OPEN", chance=round(ch, 4),
                                      base=last7 if kind == "spread" else None,
-                                     known=json.dumps(x["all_brands"]) if kind == "newbrand" else None))
+                                     known=json.dumps(x["all_brands"] if kind == "newbrand" else cx["known"]) if kind in ("newbrand", "cross") else None))
             made += 1
     if made:
         session.commit()
@@ -270,6 +279,17 @@ def check(session, now=None, judge="default"):
                 _settle(session, nb, "NO", {"why": "no story carrying it named " + (nb.brand or "a new brand") + " before the close",
                                             "turned_down": len(rejected)}, now)
                 done += 1
+        elif nb.kind == "cross":
+            res = _check_cross(session, nb, b, now, judge)
+            if res == "wait":
+                continue
+            if res:
+                _settle(session, nb, "YES", res, now)
+                done += 1
+            elif now >= nb.closes_at:
+                _settle(session, nb, "NO", {"why": "no new community reached before the close",
+                                            "turned_down": len(json.loads(nb.rejected or "[]"))}, now)
+                done += 1
         elif now >= nb.closes_at:                       # spread: count the new stories the second model agrees carry it
             kept, out, waiting = [], [], False
             for l in links:
@@ -300,6 +320,71 @@ def void(session, bet_id, why, now=None):
     _settle(session, nb, None, {"why": "voided by a moderator: " + (why or "no reason given")[:200]}, now or time.time(), refund=True)
     session.commit()
     return {"id": nb.id, "status": nb.status}
+
+
+def _cross_state(session, belief_id, now):
+    """Mapped people carrying the narrative in 14 days, the communities it has reached in 30, and how many in 14."""
+    try:
+        from engine import communities as C
+        from engine.narrative_posts import posts as gated
+        from engine.beliefs import _ids_into
+    except Exception:
+        return None
+    if not session.query(C.CommunityRun.id).first():
+        return None
+    ids = _ids_into(session, belief_id)
+    ps = gated(session, ids, now - 30 * 86400, now + 1)
+    acc = C.placements(session, {p.did for p in ps})
+    r = C.reached(ps, acc)
+    recent = {p.did for p in ps if p.ts >= now - 14 * 86400 and p.did in acc and acc[p.did].community is not None}
+    return {"known": sorted(r), "authors": len(recent), "crossings_14d": sum(1 for t in r.values() if t >= now - 14 * 86400)}
+
+
+def _check_cross(session, nb, b, now, judge):
+    """A community not reached at opening gets MIN_AUTHORS of its members (placed before the opening) carrying the
+    narrative; the second model must agree each of their posts carries it. → evidence dict, None, or "wait"."""
+    from engine import communities as C
+    from engine.narrative_posts import posts as gated
+    from engine.beliefs import _ids_into
+    known = set(json.loads(nb.known or "[]"))
+    rejected = json.loads(nb.rejected or "[]")
+    bad = {r.get("uri") for r in rejected}
+    ps = [p for p in gated(session, _ids_into(session, b.id), nb.opened_at, min(now, nb.closes_at)) if p.uri not in bad]
+    acc = C.placements(session, {p.did for p in ps})
+    by = {}
+    for p in ps:
+        a = acc.get(p.did)
+        if not a or a.community is None or a.community in known or (a.placed_ts or 0) >= nb.opened_at:
+            continue
+        by.setdefault(a.community, {}).setdefault(p.did, p)
+    for c, people in sorted(by.items(), key=lambda x: -len(x[1])):
+        if len(people) < C.MIN_AUTHORS:
+            continue
+        first = sorted(people.values(), key=lambda p: p.ts)[:C.MIN_AUTHORS + 2]
+        ok_posts = []
+        for p in first:
+            if judge is None:
+                ok_posts.append(p)
+                continue
+            v = judge(f'Belief people retell: "{b.claim}"\nPost: "{(p.text or "")[:280]}"\n'
+                      'Does the post express, share or react to this belief?\nAnswer JSON only: {"carries": true|false}', max_tokens=20)
+            if not isinstance(v, dict):
+                if now < nb.closes_at + GRACE:
+                    return "wait"
+                v = {"carries": True}                  # grace over: the first model's gate stands
+            if v.get("carries"):
+                ok_posts.append(p)
+            else:
+                rejected.append({"uri": p.uri, "community": c})
+            if len(ok_posts) >= C.MIN_AUTHORS:
+                break
+        nb.rejected = json.dumps(rejected[-40:]) if rejected else None
+        if len(ok_posts) >= C.MIN_AUTHORS:
+            cm = session.get(C.Community, c)
+            return {"community": C.name(cm), "community_id": c, "people": len(people), "ts": ok_posts[-1].ts,
+                    "posts": [(p.text or "")[:200] for p in ok_posts if (acc[p.did].followers or 0) >= C.BIG][:3],
+                    "confirmed_by": "second model" if judge else "matching only"}
+    return None
 
 
 def run(session, now=None):
@@ -333,7 +418,7 @@ def view(session, nb, user_id=None, now=None):
     m = market(session, nb.id)
     price = grow_price(100 * nb.chance, m.crowd_offset)
     short = {"next": f"Hits {nb.brand} next?", "newbrand": "A new brand this week?",
-             "spread": f"More stories next week than last ({nb.base})?"}[nb.kind]
+             "spread": f"More stories next week than last ({nb.base})?", "cross": "Reaches a new community?"}[nb.kind]
     out = {"id": nb.id, "belief_id": nb.belief_id, "kind": nb.kind, "brand": nb.brand, "question": nb.question, "short": short,
            "opened_at": nb.opened_at, "closes_at": nb.closes_at, "status": nb.status, "outcome": nb.outcome,
            "price": round(price, 1), "model": round(100 * nb.chance, 1), "early_estimate": _history(session, nb.kind) is None,

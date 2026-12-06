@@ -560,6 +560,22 @@ def detail(session, bid, now=None):
         x["related"] = sorted(rel.values(), key=lambda r: -(r["meaning"] or 0) - 0.05 * len(r["brands"]))[:8]
     except Exception:
         x["related"] = []
+    try:                                             # step 3: what it means to the people carrying it, and who they are
+        from engine.meaning import for_belief as _m
+        x["meaning"] = _m(session, ids, now=now)
+    except Exception as e:
+        print(f"⚠️ meaning for {b.id}: {e}")
+        x["meaning"] = None
+    try:
+        from engine import communities as C
+        who = C.for_belief(session, ids, now=now)
+        if who:
+            share = {r["id"]: r["share"] for r in who["communities"]}
+            who["exposure"] = C.exposure(session, share, list(dict.fromkeys((x.get("exposed") or []) + x["brands"][:6])), now=now)
+        x["carried_by"] = who
+    except Exception as e:
+        print(f"⚠️ communities for {b.id}: {e}")
+        x["carried_by"] = None
     return x
 
 

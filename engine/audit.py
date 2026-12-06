@@ -249,10 +249,12 @@ def run(session, now=None, ask=None, force=False):
         return {}
     ask = ask or judge
     out = {}
-    jobs = [("known", lambda: check_known(session, now))]
+    from engine.communities import known_check as _communities_known
+    from engine.meaning import check as _meaning
+    jobs = [("known", lambda: check_known(session, now)), ("communities", _communities_known)]
     if ask is not judge or configured():
         jobs = [("relevance", lambda: check_relevance(session, now, ask)), ("assign", lambda: check_assign(session, now, ask)),
-                ("pairs", lambda: check_pairs(session, now, ask))] + jobs
+                ("pairs", lambda: check_pairs(session, now, ask)), ("meaning", lambda: _meaning(session, now, ask))] + jobs
     for kind, fn in jobs:
         try:
             n, agree, bad = fn()
@@ -272,7 +274,9 @@ def run(session, now=None, ask=None, force=False):
 LABEL = {"relevance": "Posts kept as 'about the story' — second model agrees",
          "assign": "Stories matched to a narrative — second model agrees",
          "pairs": "Same-belief decisions at the current threshold — second model agrees",
-         "known": "Known belief pairs with fixed answers — passed"}
+         "known": "Known belief pairs with fixed answers — passed",
+         "meaning": "7-dimension readings (emotions, mockery, action…) — second model within 0.2",
+         "communities": "Planted test map (4 known groups) — accounts put back in their own group"}
 
 
 def report(session, now=None, days=30):

@@ -80,3 +80,47 @@ def about_story(sid, title, company, texts, ask=None):
 
 def status():
     return {"calls_today": _state["calls"], "budget": DAILY_CALLS, "last_error": _state["last_error"]}
+
+
+_BELIEF_PROMPT = """A belief people retell about US food & drink companies: "{claim}"
+
+Below are social media posts found with words of that belief. Which of them EXPRESS, SHARE, ARGUE ABOUT or REACT TO
+this belief (agreeing or disagreeing)? Be strict: a post that only shares a word ("price", "shrink") but is about
+something else — a recipe, a sale, a joke on another topic — does NOT count. When unsure, leave it out.
+
+{items}
+
+Answer JSON only: {{"about": [numbers of the posts about this belief]}}"""
+
+
+def about_belief(belief_id, claim, texts, ask=None):
+    """Same gate as about_story, for a narrative: → list of booleans, or None when the AI could not check."""
+    if not texts:
+        return []
+    key = f"b{belief_id}"
+    keys = [(key, _h(t)) for t in texts]
+    todo = [i for i, k in enumerate(keys) if k not in _cache][:MAX_ITEMS]
+    if todo:
+        if not _budget_ok():
+            _state["last_error"] = "daily AI budget used"
+            return None
+        if ask is None:
+            from engine.narratives import ask_json as ask
+        items = "\n".join(f"{n + 1}. {texts[i].replace(chr(10), ' ')[:240]}" for n, i in enumerate(todo))
+        _state["calls"] += 1
+        try:
+            res = ask(_BELIEF_PROMPT.format(claim=(claim or "")[:220], items=items), max_tokens=120)
+        except Exception as e:
+            res, _state["last_error"] = None, str(e)[:120]
+        if not isinstance(res, dict) or not isinstance(res.get("about"), list):
+            _state["last_error"] = _state["last_error"] or "AI not available"
+            return None
+        yes = set()
+        for x in res["about"]:
+            try:
+                yes.add(int(x))
+            except (TypeError, ValueError):
+                pass
+        for n, i in enumerate(todo):
+            _cache[keys[i]] = (n + 1) in yes
+    return [_cache.get(k) for k in keys]          # None = not judged yet (more than MAX_ITEMS new ones): next round

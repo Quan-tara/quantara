@@ -120,28 +120,43 @@ def judge(prompt, max_tokens=400):
     key = os.getenv("GROQ_API_KEY", "").strip()
     if not key:
         return None
-    for attempt in (0, 1):
-        m = _pick_model(key, force=attempt == 1)
+    from engine.narratives import parse_json
+    json_mode = True
+    for attempt in range(3):
+        m = _pick_model(key)
+        body = {"model": m, "temperature": 0, "messages": [{"role": "user", "content": prompt}],
+                # reasoning models spend tokens thinking before they answer: room for both
+                "max_tokens": max_tokens + (1500 if "gpt-oss" in m or "qwen3" in m else 0)}
+        if json_mode:
+            body["response_format"] = {"type": "json_object"}
         try:
-            r = requests.post(f"{GROQ}/chat/completions", timeout=40, headers={"Authorization": f"Bearer {key}"},
-                              json={"model": m, "temperature": 0, "max_tokens": max_tokens,
-                                    "response_format": {"type": "json_object"},
-                                    "messages": [{"role": "user", "content": prompt}]})
+            r = requests.post(f"{GROQ}/chat/completions", timeout=60, headers={"Authorization": f"Bearer {key}"}, json=body)
         except Exception as e:
             _state["last_error"] = str(e)[:120]
             return None
-        if r.status_code in (400, 404) and attempt == 0 and "model" in r.text.lower():
-            continue                                     # the model was retired or renamed: look it up again, once
+        low = r.text.lower()
+        if r.status_code in (400, 404) and "model" in low and "json" not in low and attempt == 0:
+            _pick_model(key, force=True)                 # the model was retired or renamed: look it up again, once
+            continue
+        if r.status_code == 400 and json_mode and "json" in low:
+            json_mode = False                            # Groq's JSON mode refused the answer: ask again without it
+            continue
         if r.status_code != 200:
             _state["last_error"] = f"groq HTTP {r.status_code} ({m}): {r.text[:120]}"
             return None
         break
-    try:
-        txt = r.json()["choices"][0]["message"]["content"]
-        mm = re.search(r"\{.*\}", txt, re.S)
-        return json.loads(mm.group(0)) if mm else None
-    except Exception:
+    else:
         return None
+    try:
+        txt = r.json()["choices"][0]["message"]["content"] or ""
+    except Exception:
+        txt = ""
+    out = parse_json(txt)
+    if out is None:
+        _state["last_error"] = f"groq ({m}): answer not JSON: {txt[:80]!r}"
+    else:
+        _state["last_error"] = None
+    return out
 
 
 def _ids(res, key):

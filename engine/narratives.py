@@ -56,18 +56,41 @@ def ask_json(prompt, max_tokens=80):
         if not _model.get("name"):
             print(f"🤖 AI helper working (model {m}): tone, narrative tags, brand learning")
         _model["name"] = _model.get("name") or m
-        cand = {}
+        cand, txt = {}, ""
         try:
             cand = (r.json().get("candidates") or [{}])[0]
             parts = (cand.get("content") or {}).get("parts") or [{}]
             txt = "".join(p.get("text", "") for p in parts)
-            mm = re.search(r"\{.*\}", txt, re.S)
-            out = json.loads(mm.group(0)) if mm else None
         except Exception:
-            out = None
+            pass
+        out = parse_json(txt)
         if out is None:
-            _ask_state["last_error"] = f"{m}: answer not JSON (finish: {cand.get('finishReason') or '?'})"
+            _ask_state["last_error"] = f"{m}: answer not JSON (finish: {cand.get('finishReason') or '?'}): {txt[:80]!r}"
             return None
         _ask_state["ok"] += 1
         return out
+    return None
+
+
+def parse_json(txt):
+    """The model's answer → a dict, however it was wrapped: code fences, a bare list where the prompt asked for
+    {"items": [...]} (wrapped as items), trailing commas, text around the JSON. None if there is no JSON in it."""
+    t = (txt or "").strip()
+    if t.startswith("```"):
+        t = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", t).strip()
+    cands = [t]
+    for a, b in (("{", "}"), ("[", "]")):
+        i, j = t.find(a), t.rfind(b)
+        if 0 <= i < j:
+            cands.append(t[i:j + 1])
+    for c in cands:
+        for x in (c, re.sub(r",\s*([}\]])", r"\1", c)):
+            try:
+                v = json.loads(x)
+            except Exception:
+                continue
+            if isinstance(v, dict):
+                return v
+            if isinstance(v, list):
+                return {"items": v}
     return None

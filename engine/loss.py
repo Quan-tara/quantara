@@ -8,12 +8,12 @@ page says "being tested" until the model beats the plain average.
               20-day share move behind the market (engine/impact.damage: its own cases since 2023 + live, pulled towards its
               family and all cases) and a bad case (the 10th percentile of those cases).
   response    what the company did about it (engine/impact.ResponseEvent: deny, play down, apologise / fix, point to its
-              record, attack — or nothing yet). Its effect is LEARNED: the 20-day moves of past cases after each kind of
-              response, against cases without one (past episodes' headlines read for a response, and live brand hits), pulled
-              towards "no effect" (×1) while the cases are few.
+              record, attack — or nothing yet). Its effect is LEARNED, in percentage points: the 20-day moves of past cases
+              after each kind of response, against cases without one (past episodes' headlines read for a response, and live
+              brand hits), pulled towards "no effect" (0) while the cases are few.
   switching   how easily customers can go elsewhere: low (another burger, another soda), medium, high (a membership, the only
               store nearby, a product nobody copies) — read once per brand by the AI, checked by the second model. Its effect
-              is LEARNED the same way, from the past episodes of brands at each level.
+              is LEARNED the same way, in points against all past episodes, from the episodes of brands at each level.
   combined    the narratives' losses add up (capped at −60%); the bad case is the worst single narrative's bad case plus the
               others' expected losses.
   tested      each day's estimate is compared with the brand's real 20-day move (engine/reality) when the days have passed:
@@ -30,8 +30,7 @@ from sqlalchemy import Column, Float, Integer, String, Text
 from db.database import Base
 
 CARRY_DAYS = 14
-K_EFFECT = 8                  # cases' weight pulling a learned effect towards ×1 (no effect)
-EFFECT_RANGE = (0.4, 2.0)     # a learned multiplier never leaves this range
+K_EFFECT = 8                  # cases' weight pulling a learned effect towards 0 (no effect)
 CAP = -60.0
 SWITCH_BATCH = 40
 HISTRESP_BATCH = 20
@@ -186,18 +185,14 @@ def read_hist_responses(session, now=None, ask=None):
 
 
 # ───────────────────────────── learned effects ─────────────────────────────
-def _effect(group, rest):
-    """× on the expected loss for a group against a reference (no response / all cases): ratio of mean losses, pulled
-    towards 1 while cases are few."""
-    if not group or not rest:
-        return 1.0, len(group)
-    g, r = sum(group) / len(group), sum(rest) / len(rest)
-    if r >= -0.1:                                   # the rest lost nothing on average: no ratio to learn from
-        return 1.0, len(group)
-    raw = g / r if g < 0 else 0.0
+def _effect(group, ref):
+    """How many percentage points a group's 20-day moves differ from a reference group's (no response / all cases), pulled
+    towards 0 while the group's cases are few. Points, not a ratio: averages near 0 would make ratios explode."""
+    if not group or not ref:
+        return 0.0, len(group)
     n = len(group)
-    m = (n * raw + K_EFFECT * 1.0) / (n + K_EFFECT)
-    return round(max(EFFECT_RANGE[0], min(EFFECT_RANGE[1], m)), 3), n
+    diff = sum(group) / n - sum(ref) / len(ref)
+    return round(diff * n / (n + K_EFFECT), 2), n
 
 
 _eff = {"ts": 0.0, "value": None}
@@ -223,7 +218,7 @@ def effects(session, now=None):
         by_s.setdefault(st, []).append(h.ab20)
     none = by_s.get("none", [])
     resp = {s: _effect(by_s.get(s, []), none) for s in STRATEGIES}
-    resp["none"] = (1.0, len(none))
+    resp["none"] = (0.0, len(none))
     # switching: past episodes by the brand's level, against all the others
     lv = {b: l for b, l in session.query(SwitchCost.brand, SwitchCost.level).all()}
     by_l = {}
@@ -252,7 +247,7 @@ def estimate(session, brand, now=None):
     key = B.bkey(brand)
     eff = effects(session, now)
     sw = session.get(SwitchCost, key)
-    sw_mult, sw_n = eff["switching"].get(sw.level, (1.0, 0)) if sw else (1.0, 0)
+    sw_pts, sw_n = eff["switching"].get(sw.level, (0.0, 0)) if sw else (0.0, 0)
     seen, parts = set(), []
     for bid, br, ts, title in (session.query(B.BeliefLink.belief_id, B.BeliefLink.brand, B.BeliefLink.ts, B.BeliefLink.title)
                                .filter(B.BeliefLink.belief_id.isnot(None), B.BeliefLink.ts >= now - CARRY_DAYS * DAY).all()):
@@ -269,13 +264,14 @@ def estimate(session, brand, now=None):
               .order_by(I.ResponseEvent.ts.desc()).all())
         ev = next((e for e in ev if B.bkey(e.brand) == key and e.strategy), None)
         st = ev.strategy if ev else "none"
-        r_mult, r_n = eff["response"].get(st, (1.0, 0))
+        r_pts, r_n = eff["response"].get(st, (0.0, 0))
         base = min(0.0, d["estimate_20d"])
         bad = _quantile(d.get("cases_ab20") or [], 0.1)
         bad = min(base, bad) if bad is not None else base
         parts.append({"id": b.id, "name": b.name, "base": round(base, 2), "bad": round(bad, 2), "cases": d["own_cases"],
-                      "response": st, "response_x": r_mult, "response_cases": r_n,
-                      "expected": round(base * r_mult * sw_mult, 2), "bad_case": round(bad * r_mult * sw_mult, 2)})
+                      "response": st, "response_pts": r_pts, "response_cases": r_n,
+                      "expected": round(min(0.0, base + r_pts + sw_pts), 2),
+                      "bad_case": round(min(0.0, bad + r_pts + sw_pts), 2)})
     if not parts:
         return None
     exp = max(CAP, sum(p["expected"] for p in parts))
@@ -284,7 +280,7 @@ def estimate(session, brand, now=None):
     every = [r[2] for _, r in I._space_items(session)]
     base_all = round(sum(every) / len(every), 2) if every else None
     return {"brand": key, "expected_20d": round(exp, 2), "bad_case_20d": round(bad, 2), "baseline_20d": base_all,
-            "switching": {"level": sw.level if sw else None, "why": sw.why if sw else None, "x": sw_mult, "cases": sw_n},
+            "switching": {"level": sw.level if sw else None, "why": sw.why if sw else None, "pts": sw_pts, "cases": sw_n},
             "narratives": sorted(parts, key=lambda p: p["expected"])}
 
 
@@ -378,6 +374,7 @@ def status(session):
     eff = effects(session)
     return {"switching_read": session.query(SwitchCost).count(), "brands_listed": len(_listed_brands()),
             "history_responses_read": session.query(HistResponse).count(),
-            "learned": {"response": {k: {"x": v[0], "cases": v[1]} for k, v in eff["response"].items()},
-                        "switching": {k: {"x": v[0], "cases": v[1]} for k, v in eff["switching"].items()}},
+            "learned": {"response": {k: {"points": v[0], "cases": v[1]} for k, v in eff["response"].items()},
+                        "switching": {k: {"points": v[0], "cases": v[1]} for k, v in eff["switching"].items()},
+                        "note": "percentage points added to the expected 20-day move (+ = less loss), learned from past cases"},
             "estimates": session.query(LossEstimate).count(), "test": test_report(session)}

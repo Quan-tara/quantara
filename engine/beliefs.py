@@ -263,6 +263,16 @@ def _corrects(link):
         return False
 
 
+_reread = {"last": None}
+
+
+def reread_status(session, now=None):
+    now = now or time.time()
+    left = session.query(BeliefLink.id).filter((BeliefLink.v.is_(None)) | (BeliefLink.v < PROMPT_V),
+                                               BeliefLink.ts >= now - REREAD_DAYS * 86400).count()
+    return {"older_stories_left": left, "last_problem": _reread["last"]}
+
+
 def reread(session, now=None, ask=None):
     """Stories read with an older prompt (REREAD_DAYS, newest first, one batch per run while the day's budget allows) are
     read once more with the current one:
@@ -295,7 +305,13 @@ def reread(session, now=None, ask=None):
         except Exception:
             continue
     if not items:
+        try:
+            from engine.narratives import _ask_state
+            _reread["last"] = f"the AI gave no usable answer ({_ask_state.get('last_error') or '?'}) — tried again next run"
+        except Exception:
+            pass
         return 0
+    _reread["last"] = None
     moved = changed = 0
     for i, l in enumerate(batch):
         x = items.get(i + 1)

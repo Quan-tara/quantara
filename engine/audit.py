@@ -83,7 +83,7 @@ GROQ = "https://api.groq.com/openai/v1"
 # preferred second models, best first (any that Groq offers today); else the largest general chat model it lists
 _PREFER = ("llama-3.3-70b", "gpt-oss-120b", "llama-4-maverick", "kimi-k2", "qwen3-32b", "llama-4-scout", "gpt-oss-20b")
 _SKIP = ("whisper", "guard", "tts", "playai", "prompt-guard", "distil", "compound", "orpheus", "safeguard")
-_model = {"name": None, "ts": 0.0, "listed": []}
+_model = {"name": None, "ts": 0.0, "listed": [], "empty": {}}   # empty: model → when it last gave blank answers
 
 
 def _pick_model(key, force=False):
@@ -99,9 +99,10 @@ def _pick_model(key, force=False):
         ids = []
     if not ids:
         return _model["name"] or os.getenv("AUDIT_MODEL", "llama-3.3-70b-versatile")
-    chat = [i for i in ids if i and not any(x in i.lower() for x in _SKIP)]
+    blank = {m for m, t in _model["empty"].items() if time.time() - t < 86400}     # gave only blank answers today
+    chat = [i for i in ids if i and not any(x in i.lower() for x in _SKIP) and i not in blank]
     want = os.getenv("AUDIT_MODEL", "").strip()
-    name = want if want in ids else None
+    name = want if want in ids and want not in blank else None
     for p in _PREFER:
         if name:
             break
@@ -121,12 +122,14 @@ def judge(prompt, max_tokens=400):
     if not key:
         return None
     from engine.narratives import parse_json
-    json_mode = True
-    for attempt in range(3):
+    json_mode, extra, blanks, refreshed = True, 0, 0, False
+    txt, m = "", None
+    for attempt in range(6):
         m = _pick_model(key)
+        thinks = "gpt-oss" in m or "qwen3" in m
+        # reasoning models spend tokens thinking before they answer: room for both
         body = {"model": m, "temperature": 0, "messages": [{"role": "user", "content": prompt}],
-                # reasoning models spend tokens thinking before they answer: room for both
-                "max_tokens": max_tokens + (1500 if "gpt-oss" in m or "qwen3" in m else 0)}
+                "max_tokens": max_tokens + (1500 if thinks else 0) + extra}
         if json_mode:
             body["response_format"] = {"type": "json_object"}
         try:
@@ -135,7 +138,8 @@ def judge(prompt, max_tokens=400):
             _state["last_error"] = str(e)[:120]
             return None
         low = r.text.lower()
-        if r.status_code in (400, 404) and "model" in low and "json" not in low and attempt == 0:
+        if r.status_code in (400, 404) and "model" in low and "json" not in low and not refreshed:
+            refreshed = True
             _pick_model(key, force=True)                 # the model was retired or renamed: look it up again, once
             continue
         if r.status_code == 400 and json_mode and "json" in low:
@@ -144,13 +148,27 @@ def judge(prompt, max_tokens=400):
         if r.status_code != 200:
             _state["last_error"] = f"groq HTTP {r.status_code} ({m}): {r.text[:120]}"
             return None
-        break
+        try:
+            c = r.json()["choices"][0]
+            txt, finish = c["message"].get("content") or "", c.get("finish_reason")
+        except Exception:
+            txt, finish = "", None
+        if txt.strip():
+            break
+        # 6 Dec 2026: gpt-oss-120b answered with nothing — it ran out of room while thinking, or JSON mode emptied it.
+        # Ask once more with more room and without JSON mode; blank again → this model is passed over today.
+        blanks += 1
+        if blanks == 1:
+            json_mode, extra = False, 2500
+            continue
+        _model["empty"][m] = time.time()
+        _pick_model(key, force=True)
+        _state["last_error"] = f"groq ({m}): blank answers (finish: {finish}) — trying {_model['name']}"
+        if _model["name"] == m:
+            return None                                  # nothing else to try
+        json_mode, extra, blanks = True, 0, 0
     else:
         return None
-    try:
-        txt = r.json()["choices"][0]["message"]["content"] or ""
-    except Exception:
-        txt = ""
     out = parse_json(txt)
     if out is None:
         _state["last_error"] = f"groq ({m}): answer not JSON: {txt[:80]!r}"
@@ -275,7 +293,8 @@ def check_known(session, now):
     j, _, how = BS.line(session)
     n = agree = 0
     bad = []
-    for (x, same), (a, b, _s) in zip(BS.known_sims(session), KNOWN_PAIRS):
+    for a, b, x, same in BS.known_sims(session, with_text=True):     # (text kept with its number: a pair not embedded
+                                                                     # never shifts the others)
         n += 1
         if (x >= j) == same:
             agree += 1

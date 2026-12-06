@@ -40,7 +40,8 @@ def ask_json(prompt, max_tokens=80):
             except Exception:
                 _model["list"] = []
         models = list(_model.get("list") or [])
-    for m in models:
+    tried_more = False
+    for m in models:                     # (the list can grow below while we walk it)
         try:
             r = requests.post(f"{GEMINI}/models/{m}:generateContent", params={"key": key},
                               timeout=8 + max_tokens / 100,          # long answers (20 headlines) need longer than 8 s
@@ -52,6 +53,17 @@ def ask_json(prompt, max_tokens=80):
             return None
         if r.status_code != 200:
             _ask_state["last_error"] = f"{m}: HTTP {r.status_code}"
+            # 6 Dec 2026: gemini-flash-lite-latest answered 503 (busy) and there was no other model to ask.
+            # When the model is busy or out of quota, the next Gemini models Google lists are asked too.
+            if r.status_code in (429, 500, 502, 503, 504) and not tried_more and m == models[-1]:
+                tried_more = True
+                if "list" not in _model:
+                    try:
+                        from engine.titles import _gemini_models
+                        _model["list"] = _gemini_models(key)[:3]
+                    except Exception:
+                        _model["list"] = []
+                models.extend(x for x in (_model.get("list") or []) if x not in models)
             continue
         if not _model.get("name"):
             print(f"🤖 AI helper working (model {m}): tone, narrative tags, brand learning")

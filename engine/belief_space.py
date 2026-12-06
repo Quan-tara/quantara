@@ -122,8 +122,8 @@ def measure_mu(session, force=False):
 
 
 # ───────────────────────────── the line ─────────────────────────────
-def known_sims(session):
-    """[(similarity, same?)] of the known pairs in the current space."""
+def known_sims(session, with_text=False):
+    """[(similarity, same?)] of the known pairs in the current space ([(a, b, similarity, same?)] with with_text)."""
     from engine.audit import KNOWN_PAIRS
     from engine.embed import embed
     m = mu(session)
@@ -131,7 +131,8 @@ def known_sims(session):
     out = []
     for a, b, same in KNOWN_PAIRS:
         if a in vec and b in vec:
-            out.append((sim(centre(vec[a], m), centre(vec[b], m)), same))
+            x = sim(centre(vec[a], m), centre(vec[b], m))
+            out.append((a, b, x, same) if with_text else (x, same))
     return out
 
 

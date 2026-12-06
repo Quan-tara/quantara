@@ -715,10 +715,10 @@ function narrCard(n, bySid, now) {
     ${quoteHtml(n.quote)}
     ${(n.bets || []).length ? `<div style="display:grid;gap:6px">${n.bets.map(b => `<a class="nbet" href="/n/${n.id}">
         <span>🎯</span><span class="t" title="${esc(b.question)}">${esc(b.short || b.question)}</span>
-        <span class="mono">YES <b style="color:var(--green)">${Math.round(b.price)}</b> · ${dur(b.closes_at - now)}</span></a>`).join("")}</div>` : ""}
+        <span class="mono"><b style="color:var(--green)">${Math.round(b.price)}%</b> yes · ${dur(b.closes_at - now)}</span></a>`).join("")}</div>` : ""}
     ${bets.length ? `<div style="display:grid;gap:6px">${bets.map(s => `<a class="nbet" href="/story/${encodeURIComponent(s.sid)}">
         <span>${s.bet && s.bet.kind === "cave" ? "🏳️" : "🔥"}</span><span class="t"><b>${s.bet && s.bet.kind === "cave" ? `Will ${esc(s.bet.company || s.company || "they")} back down?` : "Will it tip?"}</b> ${esc(s.short_title || s.title)}</span>
-        <span class="mono">YES <b style="color:var(--red)">${Math.round(s.price)}%</b> · ${dur(s.closes_at - now)}</span></a>`).join("")}</div>`
+        <span class="mono"><b style="color:var(--red)">${Math.round(s.price)}%</b> yes · ${dur(s.closes_at - now)}</span></a>`).join("")}</div>`
       : (n.bets || []).length ? "" : `<div class="card-meta"><span>${esc(n.no_bets || "No open bet right now")}</span></div>`}
     <div class="card-meta"><span>${n.stories} stor${n.stories === 1 ? "y" : "ies"} in 14 days${n.brand_count ? ` · ${n.brands.slice(0, 4).map(esc).join(", ")}${n.brand_count > 4 ? ` +${n.brand_count - 4} more` : ""}` : ""}</span>
       <a href="/n/${n.id}">See the whole story ›</a></div>
@@ -795,7 +795,7 @@ async function board() {
       </div>
       <div class="rules" id="how-more" hidden>
         <span>Stories are picked from US food news, Reddit and Bluesky when people are really talking about them and something is at stake: prices, safety, trust or a boycott. Each one is shown under the narrative it carries — the belief people retell ("Companies charge you more when you have no choice"), which spreads from brand to brand.</span>
-        <span><b>🎯 Narrative bets:</b> will the same complaint hit another brand within 3 days, will the narrative have more new stories next week than this week, will it reach a new group of people. Settled from news stories, each confirmed by a second AI model.</span>
+        <span><b>🎯 The narrative bet:</b> every narrative has one question — will the same complaint hit another brand within 3 days? Settled from news stories, each confirmed by a second AI model.</span>
         <span><b>Will it tip?</b> A story tips within 5 days in one of two ways: it reaches its target number of news outlets <b>and</b> people talk about it beyond the news (Bluesky, YouTube), <b>or</b> the talk about it on Bluesky at least doubles (25+ posts a day; for stories that started on Bluesky, 20+ complaining posts in 3 hours). It's checked every few hours and settled automatically. The winner gets 100 credits per unit; prices are the chance in %. <b>⚡ Early calls</b> in a story's first 12 hours pay <b>120</b>.</span>
         <span><b>The Food Reputation Index</b> is one number for how much trouble the US food industry is in right now: half food-safety news (recalls, outbreaks), half the biggest stories here. Companies watch it and insure against it; your bets help it warn them early.</span>
         <span><b>🔍 Spot it:</b> think trouble is brewing at a brand (anger online, a price change, a staff dispute) that the news hasn't picked up yet? Spot it, with a reason. If a real story about that brand appears within 14 days, you win <b>100 credits + 20 for every day you were early</b> (+50 if you were first). If nothing happens, you lose nothing. Up to 3 open spots at a time.</span>

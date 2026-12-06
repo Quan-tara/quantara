@@ -75,33 +75,26 @@ const pct = x => x == null ? "–" : Math.round(x * 100) + "%";
 const ME = (() => { try { const id = localStorage.getItem("q_user_id"); return id ? { id } : null; } catch (e) { return null; } })();
 const left = s => { if (s <= 0) return "closed"; const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600); return d ? `${d}d ${h}h left` : `${h}h left`; };
 
-function evidenceHtml(b) {
+function resultHtml(b) {        // a closed bet in one line (cancelled ones are not listed)
   const e = b.evidence || {};
-  if (b.status === "VOID") return `<div class="muted" style="font-size:13px">${esc(e.why || "Cancelled — stakes returned.")}</div>`;
-  if (e.sid) return `<div style="font-size:13px">Decided by <a href="/story/${encodeURIComponent(e.sid)}">${esc(e.title)}</a>
-    <span class="muted">(${esc(e.brand || "")} · ${day(e.ts)} · checked by ${esc(e.confirmed_by)})</span></div>`;
-  if (e.community) return `<div style="font-size:13px">Reached <b>${esc(e.community)}</b> — ${e.people} of its members carried it (${day(e.ts)} · checked by ${esc(e.confirmed_by)})</div>
-    ${(e.posts || []).map(t => `<div class="muted" style="font-size:12px">“${esc(t)}”</div>`).join("")}`;
-  if (e.stories != null) return `<div style="font-size:13px">${e.stories} new stor${e.stories === 1 ? "y" : "ies"} in the 7 days vs ${e.before} the 7 days before.</div>`;
-  return e.why ? `<div class="muted" style="font-size:13px">${esc(e.why)}</div>` : "";
+  const what = e.sid ? `it hit <b>${esc(e.brand || "another brand")}</b> — <a href="/story/${encodeURIComponent(e.sid)}">${esc((e.title || "").slice(0, 90))}</a>`
+    : b.outcome === "NO" ? "no other brand was hit in time" : esc(e.why || "");
+  return `<div class="li"><span>${esc(b.question)}</span><div class="m"><span class="out ${b.outcome}">${b.outcome === "YES" ? "YES" : "NO"}</span><span>${what}</span><span>${day(b.closes_at)}</span></div></div>`;
 }
 
 function betHtml(b) {
   const now = Date.now() / 1000;
-  const head = `<div class="q">${esc(b.question)}</div>`;
-  if (b.status !== "OPEN") return `<div class="bet">${head}<div class="row"><span class="out ${b.outcome || "VOID"}">${b.outcome || "VOID"}</span></div>${evidenceHtml(b)}</div>`;
   const mine = (b.mine || []).map(p => `<span>you hold <b style="color:var(--text)">${p.units} ${p.side}</b> (paid ${Math.round(p.cost)})</span>`).join("");
   const held = (b.mine || [])[0];
-  return `<div class="bet" id="b-${b.id}">${head}
-    <div class="row"><span>YES <span class="px" style="color:var(--green)">${Math.round(b.price)}</span></span>
-      <span>NO <span class="px" style="color:var(--red)">${Math.round(100 - b.price)}</span></span>
-      <span class="muted" style="font-size:12px">a winning unit pays 100</span></div>
-    <div class="m"><span>${left(b.closes_at - now)}</span><span>model ${Math.round(b.model)}%${b.early_estimate ? " · early estimate, no settled history yet" : ""}</span>${b.turned_down ? `<span>${b.turned_down} candidate stor${b.turned_down === 1 ? "y" : "ies"} turned down by the second check</span>` : ""}${mine}</div>
+  return `<div class="bet" id="b-${b.id}"><div class="q">${esc(b.question)}</div>
+    <div class="row"><span><b class="px" style="color:var(--green)">${Math.round(b.price)}%</b> think yes</span>
+      <span class="muted" style="font-size:12px">${left(b.closes_at - now)} · a right call wins 100 credits per unit</span></div>
+    ${mine ? `<div class="m">${mine}</div>` : ""}
     ${!ME ? `<div class="muted" style="font-size:13px">Log in on <a href="/stories">the board</a> to bet — you start with 10,000 credits.</div>`
-      : !b.trading_open ? `<div class="muted" style="font-size:13px">Trading has stopped — settling at the close.</div>`
+      : !b.trading_open ? `<div class="muted" style="font-size:13px">Betting has closed — the result comes at the deadline.</div>`
       : `<div class="row"><input class="u" type="number" min="1" max="50" value="10" aria-label="units">
-          <button class="btn yes" onclick="bet('${b.id}','GROW','OPEN')" ${held && held.side === "NO" ? "disabled" : ""}>Buy YES</button>
-          <button class="btn no" onclick="bet('${b.id}','FADE','OPEN')" ${held && held.side === "YES" ? "disabled" : ""}>Buy NO</button>
+          <button class="btn yes" onclick="bet('${b.id}','GROW','OPEN')" ${held && held.side === "NO" ? "disabled" : ""}>Bet YES</button>
+          <button class="btn no" onclick="bet('${b.id}','FADE','OPEN')" ${held && held.side === "YES" ? "disabled" : ""}>Bet NO</button>
           ${held ? `<button class="btn" onclick="bet('${b.id}','${held.side === "YES" ? "GROW" : "FADE"}','CLOSE')">Sell</button>` : ""}
           <span class="msg"></span></div>`}
   </div>`;
@@ -124,10 +117,10 @@ async function loadBets() {
   if (!box) return;
   let d = { bets: [] };
   try { d = await (await fetch(`/api/beliefs/${encodeURIComponent(id)}/bets` + (ME ? "?user_id=" + encodeURIComponent(ME.id) : ""))).json(); } catch (e) { }
-  box.innerHTML = d.bets.length ? `<div class="list">${d.bets.map(betHtml).join("")}</div>
-      <div class="muted" style="font-size:12px">Brand and story bets are settled from news stories only. The community bet counts only people who were on the map before it opened. A YES pays only after a second AI model confirms what decided it.</div>`
-    : `<div class="empty">${esc(d.no_bets || "No bets on this narrative right now.")}</div>`;
-  if (d.cancelled) box.innerHTML += `<div class="muted" style="font-size:12px">${d.cancelled} earlier bet${d.cancelled === 1 ? " was" : "s were"} cancelled and all stakes returned.</div>`;
+  const open = d.bets.filter(b => b.status === "OPEN"), done = d.bets.filter(b => b.status === "SETTLED");
+  box.innerHTML = (open.length ? open.map(betHtml).join("") : `<div class="empty">${esc(d.no_bets || "No open bet on this narrative right now.")}</div>`)
+    + (done.length ? `<div class="muted" style="font-size:12px;margin-top:6px">Earlier results</div><div class="list">${done.map(resultHtml).join("")}</div>` : "")
+    + (open.length || done.length ? `<div class="muted" style="font-size:12px">Settled from news stories; a YES counts only after a second AI model confirms the story.</div>` : "");
 }
 
 function bars(v) {
@@ -249,7 +242,7 @@ async function load() {
     </section>
 
     <section class="panel">
-      <span class="lbl">Bets on this narrative</span>
+      <span class="lbl">The bet</span>
       <div id="bets"><div class="empty">Loading…</div></div>
     </section>
 

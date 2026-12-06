@@ -213,7 +213,17 @@ async function renderYou() {
     `<div class="li"><a href="/n/${x.id}">“${esc(x.name)}”</a><div class="m"><span class="tag ${x.how === "carries it" ? "hot" : ""}">${esc(x.how)}</span>
       <span>${x.stories_7d} stories this week</span>${x.damage_20d != null ? `<span>cost brands ${x.damage_20d > 0 ? "+" : ""}${x.damage_20d.toFixed(1)}% vs market in 20 days</span>` : ""}
       ${x.audience_overlap ? `<span>${Math.round(x.audience_overlap * 100)}% of your audience in its communities</span>` : ""}</div></div>`).join("")}</div>` : "";
-  el.innerHTML = sectorLine + spotLine + narrLine + (list.length ? `<div class="sub"><b>${list.length}</b> live stor${list.length === 1 ? "y touches" : "ies touch"} you${list.some(s => s.match === "your brand") ? `, <b class="pressure">${list.filter(s => s.match === "your brand").length} naming your brand</b>` : ""}.</div>
+  const L = d.loss && d.loss.estimate, T = (d.loss && d.loss.test) || {};
+  const pc = v => v == null ? "–" : (v > 0 ? "+" : "") + Number(v).toFixed(1) + "%";
+  const RESP = { none: "no response yet", deny: "denied it", diminish: "played it down", rebuild: "apologised / fixed it", bolster: "pointed to its record", attack: "attacked the accuser" };
+  const lossLine = L ? `<div class="sub" style="margin-top:6px">Expected loss for ${esc(brand)} — next 20 trading days, share vs the market:
+      <b style="color:var(--red)">${pc(L.expected_20d)}</b> · bad case <b>${pc(L.bad_case_20d)}</b> <span class="tag">${T.trusted ? "tested" : "being tested"}</span></div>
+    <div class="list">${L.narratives.map(x => `<div class="li"><a href="/n/${x.id}">“${esc(x.name)}”</a><div class="m">
+      <span>${pc(x.expected)} expected (${x.cases} similar cases)</span><span>${esc(RESP[x.response] || x.response)}${x.response_x !== 1 ? ` · ×${x.response_x} learned from ${x.response_cases} cases` : ""}</span></div></div>`).join("")}</div>
+    <div class="sub" style="font-size:12px">Customers can switch away: <b>${esc(L.switching.level || "not read yet")}</b>${L.switching.why ? ` — ${esc(L.switching.why)}` : ""}${L.switching.x !== 1 ? ` (×${L.switching.x}, from ${L.switching.cases} past cases)` : ""}.
+      ${T.trusted ? `Checked on ${T.cases} past estimates: off by ${T.error} points on average, the plain average was off by ${T.baseline_error}.`
+        : `Every estimate is checked against what the share really did 20 trading days later; until ${T.needed} have been checked and it beats the plain average (${pc(L.baseline_20d)} for everyone), treat it as a test.`}</div>` : "";
+  el.innerHTML = sectorLine + spotLine + narrLine + lossLine + (list.length ? `<div class="sub"><b>${list.length}</b> live stor${list.length === 1 ? "y touches" : "ies touch"} you${list.some(s => s.match === "your brand") ? `, <b class="pressure">${list.filter(s => s.match === "your brand").length} naming your brand</b>` : ""}.</div>
     <div class="list">${list.slice(0, 6).map(s => `<div class="li"><a href="/story/${encodeURIComponent(s.sid)}">${esc(s.title)}</a>
       <div class="m"><span class="tag ${s.match === "your brand" ? "hot" : ""}">${esc(s.match)}</span><span>score ${f1(s.score)}</span>${s.posts ? `<span>🦋 ${s.posts} posts</span>` : ""}${s.listed ? `<span class="tag on">listed</span>` : ""}</div></div>`).join("")}</div>`
     : `<div class="empty">No live stories touch ${esc(brand || sector)} right now. That's the calm case: nothing to cover against yet.</div>`);

@@ -1668,6 +1668,17 @@ def api_belief_impact(bid: int):
         session.close()
 
 
+@app.get("/api/loss/{brand}")
+def api_loss(brand: str):
+    """Step 5: a brand's expected 20-day loss from the narratives carrying it, and how the model is doing in its test."""
+    from engine.loss import for_brand
+    session = SessionLocal()
+    try:
+        return for_brand(session, brand[:60])
+    finally:
+        session.close()
+
+
 @app.get("/api/narrative-index")
 def api_narrative_index(days: int = 7):
     """The Food Reputation Index rebuilt on narratives (recorded next to the current one until it has proven itself)."""
@@ -1762,6 +1773,12 @@ def api_audit():
         except Exception as e:
             session.rollback()
             out["impact"] = {"error": str(e)[:120]}
+        try:
+            from engine.loss import status as loss_status
+            out["loss"] = loss_status(session)
+        except Exception as e:
+            session.rollback()
+            out["loss"] = {"error": str(e)[:120]}
         return out
     finally:
         session.close()
@@ -2583,7 +2600,7 @@ def api_reputation_you(sector: str = None, brand: str = None):
         from engine.sectors import board as _sb
         sec = next((x for x in _sb(session)["sectors"] if x["sector"] == sector), None) if sector else None
         from engine.spots import for_brand as _spots_for
-        narr = None
+        narr = loss = None
         if brand:
             try:                                    # step 4: the live narratives carrying the brand or aimed at it
                 from engine.impact import exposure
@@ -2591,9 +2608,15 @@ def api_reputation_you(sector: str = None, brand: str = None):
             except Exception as e:
                 session.rollback()
                 narr = {"error": str(e)[:120]}
+            try:                                    # step 5: the expected loss (being tested)
+                from engine.loss import for_brand
+                loss = for_brand(session, brand.strip()[:60])
+            except Exception as e:
+                session.rollback()
+                loss = {"error": str(e)[:120]}
         return {"stories": for_company(session, sector, (brand or "")[:60]),
                 "intent": for_brand(session, (brand or "")[:60]), "sector": sec,
-                "spots": _spots_for(session, brand) if brand else None, "narratives": narr}
+                "spots": _spots_for(session, brand) if brand else None, "narratives": narr, "loss": loss}
     finally:
         session.close()
 

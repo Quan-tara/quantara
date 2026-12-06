@@ -86,6 +86,10 @@ async def startup_event():
             "ALTER TABLE narrative_posts ADD COLUMN IF NOT EXISTS sim DOUBLE PRECISION",
             "ALTER TABLE narrative_posts ADD COLUMN IF NOT EXISTS explore INTEGER",
             "ALTER TABLE meaning_ticks ALTER COLUMN words DROP NOT NULL",
+            "ALTER TABLE beliefs ADD COLUMN IF NOT EXISTS retired DOUBLE PRECISION",
+            "ALTER TABLE beliefs ADD COLUMN IF NOT EXISTS named_n INTEGER",
+            "ALTER TABLE stream_labels ADD COLUMN IF NOT EXISTS domain VARCHAR(8)",
+            "ALTER TABLE stream_models ADD COLUMN IF NOT EXISTS domain VARCHAR(8)",
         ]
         for _sql in _migrations:
             try:
@@ -1700,6 +1704,11 @@ def api_audit():
             out["narrative_posts"] = status(session)
         except Exception as e:
             out["narrative_posts"] = {"error": str(e)[:120]}
+        try:
+            from engine.news_feed import status as news_status
+            out["news"] = news_status(session)
+        except Exception as e:
+            out["news"] = {"error": str(e)[:120]}
         return out
     finally:
         session.close()

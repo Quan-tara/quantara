@@ -740,6 +740,11 @@ def _voice(session, rows):
         v = {}
     for r in rows:
         r.update(v.get(r["id"]) or {"headline": None, "new": None, "quote": None})
+        try:                                            # the players' view (engine/crowd_heat): shown as theirs, recorded
+            from engine.crowd_heat import heat_now, label
+            r["crowd"] = label(heat_now(session, r["id"]))
+        except Exception:
+            r["crowd"] = None
 
 
 def detail(session, bid, now=None):

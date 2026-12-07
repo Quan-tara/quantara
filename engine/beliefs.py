@@ -136,23 +136,35 @@ _hist_rows = {"ts": 0.0, "rows": []}
 
 
 def _history_rows(session, now):
-    """7 Dec 2026: every story of the food index in the last HISTORY_DAYS (from the stored readings, one every ~3 hours),
+    """7 Dec 2026: every story of the past HISTORY_DAYS (from the stored readings of every arena, one every ~3 hours),
     so a story that was never read — or whose reading was lost — is read again instead of disappearing from its
     narrative. Cached for an hour."""
     if now - _hist_rows["ts"] < 3600:
         return _hist_rows["rows"]
     import sqlalchemy as sa
     best = {}
+    t0 = now - HISTORY_DAYS * 86400
+
+    def take(stories):
+        for x in stories or []:
+            sid, sc = x.get("sid"), x.get("score") or 0
+            if sid and x.get("title") and sc > 0 and sc >= (best.get(sid) or {}).get("weighted", 0):
+                best[sid] = {"sid": sid, "title": x["title"], "weighted": round(sc, 1), "company": x.get("company"),
+                             "url": x.get("url"), "ts": x.get("first_seen") or x.get("ts")}
     try:
+        # the food-safety readings (index_ticks) …
         ids = [r[0] for r in session.execute(sa.text("SELECT id FROM index_ticks WHERE ts >= :t AND headlines LIKE :p ORDER BY ts"),
-                                             {"t": now - HISTORY_DAYS * 86400, "p": '%"story_index"%'}).fetchall()]
-        for (h,) in (session.execute(sa.text("SELECT headlines FROM index_ticks WHERE id = :i"), {"i": i}).fetchone() or (None,)
-                     for i in sorted(set(ids[::12] + ids[-1:]))):
-            for x in ((json.loads(h) or {}).get("story_index") or []) if h else []:
-                sid, sc = x.get("sid"), x.get("score") or 0
-                if sid and x.get("title") and sc > 0 and sc >= (best.get(sid) or {}).get("weighted", 0):
-                    best[sid] = {"sid": sid, "title": x["title"], "weighted": round(sc, 1), "company": x.get("company"),
-                                 "url": x.get("url"), "ts": x.get("first_seen") or x.get("ts")}
+                                             {"t": t0, "p": '%"story_index"%'}).fetchall()]
+        for i in sorted(set(ids[::12] + ids[-1:])):
+            h = (session.execute(sa.text("SELECT headlines FROM index_ticks WHERE id = :i"), {"i": i}).fetchone() or (None,))[0]
+            take(((json.loads(h) or {}).get("story_index") or []) if h else [])
+        # … and the brand and everyday readings (arena_readings: where the Target, Subway, Kroger stories live)
+        for (arena,) in session.execute(sa.text("SELECT DISTINCT arena FROM arena_readings")).fetchall():
+            ids = [r[0] for r in session.execute(sa.text("SELECT id FROM arena_readings WHERE arena = :a AND ts >= :t ORDER BY ts"),
+                                                 {"a": arena, "t": t0}).fetchall()]
+            for i in sorted(set(ids[::12] + ids[-1:])):
+                h = (session.execute(sa.text("SELECT story_index FROM arena_readings WHERE id = :i"), {"i": i}).fetchone() or (None,))[0]
+                take(json.loads(h) if h else [])
     except Exception as e:
         session.rollback()
         print(f"⚠️ narratives: past readings not loaded ({e})")
@@ -255,6 +267,10 @@ def record(session, rows, now=None, ask=None):
         n_as = assign(session, now)
         if n_as:
             print(f"💭 narratives: {n_as} stor{'y' if n_as == 1 else 'ies'} matched by meaning")
+        if n_as >= BATCH:                          # many at once (e.g. past stories read back): group all together again
+            from engine.belief_space import regroup
+            regroup(session, now, force=True)
+            session.commit()
     except Exception as e:
         session.rollback()
         print(f"⚠️ narrative matching: {e}")

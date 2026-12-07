@@ -44,7 +44,8 @@ def ask_json(prompt, max_tokens=80):
     for m in models:                     # (the list can grow below while we walk it)
         try:
             r = requests.post(f"{GEMINI}/models/{m}:generateContent", params={"key": key},
-                              timeout=8 + max_tokens / 100,          # long answers (20 headlines) need longer than 8 s
+                              # long answers (20 headlines) and long inputs (an earnings release) need longer than 8 s
+                              timeout=8 + max_tokens / 100 + len(prompt) / 1500,
                               json={"contents": [{"parts": [{"text": prompt}]}],
                                     "generationConfig": {"temperature": 0, "maxOutputTokens": max_tokens,
                                                          "responseMimeType": "application/json"}})

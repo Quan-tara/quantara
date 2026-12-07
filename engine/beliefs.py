@@ -47,7 +47,6 @@ PROMPT_V = 5          # 3 = extracted + assigned by meaning (6 Dec 2026); 4 = + 
 REREAD_BATCHES_RUN = 3   # older stories read again per run (each batch one AI call, within the day's budget)
 REREAD_DAYS = 45      # stories read with an older prompt in this window are read once more with the current one
 REREAD_KEEP = 10      # …only while at least this many of the day's AI calls are left for new stories
-RESET_BELOW = 2       # links read with a prompt older than this are read again (once); v2 AI-matched links are kept
 JOIN = 0.80           # default similarity to join a narrative, until engine/audit has calibrated one
 MERGE_GAP = 0.06      # two narratives merge at join threshold + this
 
@@ -131,14 +130,34 @@ For each headline:
 Answer JSON only: {{"items": [{{"id": 1, "us": true, "carries": true, "belief": "", "name": "", "action": "", "family": "", "variant": "", "stance": "spreads"}}, {{"id": 2, "us": true, "carries": false}}, {{"id": 3, "us": false, "carries": false}}]}}"""
 
 
-def _reset_if_old(session):
-    """Narratives read with an older prompt are dropped once, so the whole history is read again with the current
-    prompt (recorded-only data in its own tables — nothing else depends on it)."""
-    if session.query(BeliefLink.id).filter((BeliefLink.v.is_(None)) | (BeliefLink.v < RESET_BELOW)).first():
-        n = session.query(BeliefLink).delete()
-        session.query(Belief).delete()
-        session.commit()
-        print(f"💭 narratives: {n} readings from an older prompt dropped — reading again")
+HISTORY_DAYS = 14         # stories of the past readings that were never read (or were lost) are read too
+HISTORY_MAX = 400         # at most this many of them, the strongest first
+_hist_rows = {"ts": 0.0, "rows": []}
+
+
+def _history_rows(session, now):
+    """7 Dec 2026: every story of the food index in the last HISTORY_DAYS (from the stored readings, one every ~3 hours),
+    so a story that was never read — or whose reading was lost — is read again instead of disappearing from its
+    narrative. Cached for an hour."""
+    if now - _hist_rows["ts"] < 3600:
+        return _hist_rows["rows"]
+    import sqlalchemy as sa
+    best = {}
+    try:
+        ids = [r[0] for r in session.execute(sa.text("SELECT id FROM index_ticks WHERE ts >= :t AND headlines LIKE :p ORDER BY ts"),
+                                             {"t": now - HISTORY_DAYS * 86400, "p": '%"story_index"%'}).fetchall()]
+        for (h,) in (session.execute(sa.text("SELECT headlines FROM index_ticks WHERE id = :i"), {"i": i}).fetchone() or (None,)
+                     for i in sorted(set(ids[::12] + ids[-1:]))):
+            for x in ((json.loads(h) or {}).get("story_index") or []) if h else []:
+                sid, sc = x.get("sid"), x.get("score") or 0
+                if sid and x.get("title") and sc > 0 and sc >= (best.get(sid) or {}).get("weighted", 0):
+                    best[sid] = {"sid": sid, "title": x["title"], "weighted": round(sc, 1), "company": x.get("company"),
+                                 "url": x.get("url"), "ts": x.get("first_seen") or x.get("ts")}
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ narratives: past readings not loaded ({e})")
+    _hist_rows.update(ts=now, rows=sorted(best.values(), key=lambda r: -r["weighted"])[:HISTORY_MAX])
+    return _hist_rows["rows"]
 
 
 def _listed_rows(session):
@@ -155,8 +174,8 @@ def record(session, rows, now=None, ask=None):
     if not enabled():
         return 0
     now = now or time.time()
-    _reset_if_old(session)
     rows = [r for r in rows or [] if r.get("sid") and r.get("title") and (r.get("weighted") or 0) > 0]
+    rows = rows + _history_rows(session, now)
     try:
         rows = rows + _listed_rows(session)
     except Exception as e:

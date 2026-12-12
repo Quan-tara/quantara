@@ -48,6 +48,13 @@ class StoryPost(Base):
     sim     = Column(Float, nullable=False)
     about   = Column(Integer, nullable=False)
     explore = Column(Integer, nullable=True)
+    v       = Column(Integer, nullable=True)       # the gate version that read it (GATE_V)
+
+
+# 12 Dec 2026: 2 = the strict gate (a reason pointing to the event). Verdicts are stored for good, so posts kept by the
+# looser gate before kept counting — the second model agreed with only 41% of them. A "yes" from an older gate is read
+# again; until then (or once it is older than the stream keeps) it does not count.
+GATE_V = 2
 
 
 # ───────────────────────────── thresholds from the gate's own verdicts ─────────────────────────────
@@ -207,10 +214,18 @@ def match_story(session, sid, title, company, now=None, gate=None, rnd=None, poo
     thr, _ = threshold(session, "story", now)
     q = ST.encode([title])[0]
     sims = X @ q
-    seen = {u: a for u, a in session.query(StoryPost.uri, StoryPost.about).filter(StoryPost.sid == sid).all()}
+    seen, again = {}, {}
+    for row in session.query(StoryPost).filter(StoryPost.sid == sid).all():
+        if row.v == GATE_V or not row.about:
+            seen[row.uri] = row.about                  # read by this gate, or a "no" (a stricter gate keeps it a no)
+        else:
+            again[row.uri] = row                       # an older gate's "yes": read again
     todo = []
     for p, sim in zip(posts, sims):
         if p.uri in seen:
+            continue
+        if p.uri in again:
+            todo.append((p, float(sim), again[p.uri].explore or 0))
             continue
         line = thr - (BRAND_SLACK if _names(p.text, company) else 0.0)
         if sim >= line:
@@ -226,7 +241,11 @@ def match_story(session, sid, title, company, now=None, gate=None, rnd=None, poo
             status = "UNCHECKED"
             break
         for (p, sim, ex), ok in zip(chunk, flags):
-            session.add(StoryPost(sid=sid, uri=p.uri, ts=p.ts, sim=round(sim, 4), about=1 if ok else 0, explore=ex))
+            if p.uri in again:
+                again[p.uri].about, again[p.uri].v = (1 if ok else 0), GATE_V
+            else:
+                session.add(StoryPost(sid=sid, uri=p.uri, ts=p.ts, sim=round(sim, 4), about=1 if ok else 0, explore=ex,
+                                      v=GATE_V))
             seen[p.uri] = 1 if ok else 0
     session.commit()
     keep = {u for u, a in seen.items() if a == 1}
@@ -238,6 +257,7 @@ def story_posts(session, sid, hours=48, now=None):
     from engine import stream as ST
     now = now or time.time()
     uris = [u for (u,) in session.query(StoryPost.uri).filter(StoryPost.sid == sid, StoryPost.about == 1,
+                                                              StoryPost.v == GATE_V,
                                                               StoryPost.ts >= now - hours * 3600).all()]
     if not uris:
         return []

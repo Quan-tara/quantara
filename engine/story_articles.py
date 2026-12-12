@@ -18,7 +18,7 @@ import hashlib
 import json
 import time
 
-from sqlalchemy import Column, Float, Integer, String
+from sqlalchemy import Column, Float, Integer, String, Text
 
 from db.database import Base
 
@@ -446,6 +446,94 @@ def retire_not_food(session, now=None, ask=None):
     if closed:
         print(f"🧹 {closed} listed stor{'y' if closed == 1 else 'ies'} not about food & drink trouble closed, stakes returned")
     return closed
+
+
+class ListedSame(Base):
+    """The AI's reading of which listed stories are one event, for one set of listed stories (12 Dec 2026)."""
+    __tablename__ = "listed_same"
+
+    key    = Column(String(16), primary_key=True)     # hash of the sorted listed sids it was asked about
+    groups = Column(Text, nullable=True)              # JSON [[sid, sid…]]
+    ts     = Column(Float, nullable=False)
+
+
+_SAME_PROMPT = """Stories listed on a news site:
+{lines}
+
+Which of them report the SAME event — the same recall, lawsuit, outage, closure, breach or incident — even in different
+words, from different outlets, or naming different brands involved in it? NOT the same: two different events at one
+company, or the same kind of trouble at two companies.
+Answer JSON only: {{"same": [[numbers of one event], …]}} — only groups of 2 or more; {{"same": []}} if none."""
+
+
+def merge_duplicates(session, now=None, ask=None):
+    """The same event listed more than once (12 Dec 2026: one biscuit recall was four bets with 1–4 outlets each, so none
+    could tip). One AI call whenever the set of listed stories changes; each group is folded into the story listed
+    first: it takes over the others' articles and, from then on, their news groups; their stakes are returned.
+    → how many stories were folded in."""
+    from db.models import Narrative
+    from engine.story_listing import _settle
+    now = now or time.time()
+    ListedSame.__table__.create(bind=session.get_bind(), checkfirst=True)
+    session.flush()                                    # stories listed in this same run count too
+    rows = [n for n in session.query(Narrative).filter(Narrative.status == "LISTED").order_by(Narrative.listed_at).all()
+            if not (json.loads(n.snapshot or "{}").get("bet") or {}).get("viral")][:40]
+    if len(rows) < 2:
+        return 0
+    key = hashlib.sha1(",".join(sorted(n.sid for n in rows)).encode()).hexdigest()[:16]
+    if session.get(ListedSame, key) is not None:
+        return 0
+    if ask is None:
+        from engine.narratives import ask_json as ask
+    snaps = {n.sid: json.loads(n.snapshot or "{}") for n in rows}
+    lines = "\n".join(f"{i}. {(anchor_of(snaps[n.sid]) or n.title or '')[:200]}" for i, n in enumerate(rows, 1))
+    try:
+        res = ask(_SAME_PROMPT.format(lines=lines), max_tokens=60 + 8 * len(rows))
+    except Exception:
+        res = None
+    if not isinstance(res, dict) or not isinstance(res.get("same"), list):
+        return 0                                       # AI busy: asked again next run
+    groups = []
+    for g in res["same"]:
+        try:
+            idx = sorted({int(x) for x in g if 1 <= int(x) <= len(rows)})
+        except (TypeError, ValueError):
+            continue
+        if len(idx) >= 2:
+            groups.append([rows[i - 1] for i in idx])
+    folded = 0
+    for g in groups:
+        keep, rest = g[0], g[1:]                       # rows are in listing order: the first listed survives
+        ks = snaps[keep.sid]
+        ks["also"] = sorted(set(ks.get("also") or []))
+        jd = ks.setdefault("judged", {})
+        have = {(a.get("title"), a.get("source")) for a in ks.get("articles") or []}
+        for o in rest:
+            os_ = snaps[o.sid]
+            ks["also"] = sorted(set(ks["also"]) | {o.sid} | set(os_.get("also") or []))
+            oanchor = anchor_of(os_) or o.title
+            for a in os_.get("articles") or []:
+                if a.get("title") == oanchor or on_topic(os_, a.get("title")):
+                    jd[h(a.get("title"))] = 1          # the same event: what the other story kept counts here
+                    if (a.get("title"), a.get("source")) not in have:
+                        ks.setdefault("articles", []).append(a)
+                        have.add((a.get("title"), a.get("source")))
+            for a in os_.get("pending") or []:
+                ks.setdefault("pending", []).append(a)
+            os_["merged_into"] = keep.sid
+            os_["delisted"] = {"at": now, "why": f"the same event as “{(anchor_of(ks) or keep.title)[:90]}” — "
+                                                 "folded into that story, stakes returned"}
+            o.snapshot = json.dumps(os_)
+            o.status, o.closed_at = "MERGED", now
+            o.final_score = o.last_score
+            _settle(session, o.sid, refund=True)
+            folded += 1
+            print(f"🔗 Same event listed twice: {o.sid} folded into {keep.sid}  {(o.title or '')[:60]}")
+        apply(ks)
+        keep.snapshot = json.dumps(ks)
+    session.add(ListedSame(key=key, groups=json.dumps([[n.sid for n in g] for g in groups]), ts=now))
+    session.commit()
+    return folded
 
 
 def retire_inflated(session, now=None):

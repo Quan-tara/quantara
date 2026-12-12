@@ -31,7 +31,7 @@ MAX_ARTICLES     = 200     # 12 Dec 2026: outlets are counted from the kept (AI-
 
 
 _KEEP = ("bet", "short_title", "title_by", "title_v", "delisted", "merged_into", "lead_brand",
-         "origin", "follows", "escalated_from", "escalated_to", "listed_title", "judged", "pending", "judged_v")
+         "origin", "follows", "escalated_from", "escalated_to", "listed_title", "judged", "pending", "judged_v", "also")
 
 
 def _lead_brand(title):
@@ -81,7 +81,12 @@ def _snapshot(s, old=None, lead=None):
     lead = kept.get("lead_brand") or lead or _lead_brand(s.get("title"))
     if lead:
         kept["lead_brand"] = lead
-    other = lambda a: lead and _lead_brand(a.get("title")) and not _same_brand(_lead_brand(a.get("title")), lead)
+    from engine.story_articles import h as _h
+    jd = (old or {}).get("judged") or {}
+    # 12 Dec 2026: an article the AI read as this story, or one from a story folded into it, is never dropped for naming
+    # another brand first (one recall names Waffle House, Wendy's and Dairy Queen)
+    other = lambda a: (not a.get("_also") and jd.get(_h(a.get("title"))) != 1 and lead and _lead_brand(a.get("title"))
+                       and not _same_brand(_lead_brand(a.get("title")), lead))
     arts = {(a["title"], a["source"]): a for a in (old or {}).get("articles", []) if not other(a)}
     for a in s.get("members", []):
         if not other(a):
@@ -258,6 +263,27 @@ def talked_about(session, sid, company, min_talk):
     return rising or (posts or 0) >= min_talk or (videos or 0) >= TALK_MIN_VIDEOS
 
 
+def _group_of(n, snap, live):
+    """This reading's news group for a listed story — together with the groups of the stories folded into it
+    (engine/story_articles.merge_duplicates). Their articles are marked, so no brand-word rule drops them: the AI reads
+    each against the story's headline."""
+    base = live.get(n.sid) or live.get(snap.get("follows") or "")
+    extra = [live[x] for x in (snap.get("also") or []) if x in live]
+    if not extra:
+        return base
+    out = dict(base) if base else {**extra[0], "title": n.title, "url": n.url, "source": n.source}
+    seen = {(a.get("title"), a.get("source")) for a in out.get("members") or []}
+    mem = list(out.get("members") or [])
+    for g in extra:
+        for a in g.get("members") or []:
+            if (a.get("title"), a.get("source")) not in seen:
+                seen.add((a.get("title"), a.get("source")))
+                mem.append({**a, "_also": True})
+    out["members"] = mem
+    out["all_outlets"] = sorted(set(out.get("all_outlets") or []).union(*[set(g.get("all_outlets") or []) for g in extra]))
+    return out
+
+
 def update_listings(stories, session, now=None, arena="food"):
     """Call once per collector run of an arena, after assign_story_ids. Marks stories with
     listed / closes_at and keeps the narratives tables up to date. Only touches that arena."""
@@ -316,7 +342,7 @@ def update_listings(stories, session, now=None, arena="food"):
         snaps, jobs = {}, []
         for n in active:
             sn = json.loads(n.snapshot or "{}")
-            s_ = live.get(n.sid) or live.get(sn.get("follows") or "")
+            s_ = _group_of(n, sn, live)
             snaps[n.sid] = sn
             jobs.append((n.sid, sn, sn.get("lead_brand") or sn.get("company"), (s_ or {}).get("members") or []))
         if SA.judge(jobs):
@@ -328,7 +354,7 @@ def update_listings(stories, session, now=None, arena="food"):
     # 1) update / close what is already listed
     for n in active:
         snap = json.loads(n.snapshot or "{}")
-        s = live.get(n.sid) or live.get(snap.get("follows") or "")
+        s = _group_of(n, snap, live)
         lead = snap.get("lead_brand") or _lead_brand(n.title) or snap.get("company")
         if s and lead and _lead_brand(s.get("title")) and not _same_brand(_lead_brand(s.get("title")), lead):
             s = None                       # this reading's group is about another brand — keep our own record
@@ -589,6 +615,12 @@ def update_listings(stories, session, now=None, arena="food"):
         except Exception as e:
             session.rollback()
             print(f"⚠️ not-food story retire error: {e}")
+        try:                                      # 12 Dec 2026: the same event listed twice → one story
+            from engine.story_articles import merge_duplicates
+            merge_duplicates(session, now)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ duplicate listing merge error: {e}")
         try:                                      # 12 Dec 2026: bets whose start counted unrelated articles
             from engine.story_articles import retire_inflated
             retire_inflated(session, now)

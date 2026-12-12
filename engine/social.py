@@ -121,7 +121,7 @@ def _check(session, sid, titles, company, check=True, ask=None, pool=None, gate=
     (engine/stream_match) and kept only when the AI reads them as about this story (engine/relevance). No search
     words. Unchecked results are stored as UNCHECKED and nothing reads them."""
     from engine.stream_match import match_story, refresh_engagement, _eng
-    rec = SocialSignal(sid=sid, ts=time.time(), source="bluesky", query="every post, matched by meaning")
+    rec = SocialSignal(sid=sid, ts=time.time(), source="bluesky", query="every post, matched by meaning (gate 2)")
     try:
         if gate is None and ask is not None:
             from engine.relevance import about_story

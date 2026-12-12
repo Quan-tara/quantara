@@ -198,7 +198,9 @@ def check_relevance(session, now, ask):
     from db.models import Narrative, SocialSignal
     rows = (session.query(SocialSignal).filter(SocialSignal.source == "bluesky", SocialSignal.status == "OK",
                                                SocialSignal.checked == 1, SocialSignal.posts > 0,
-                                               SocialSignal.ts >= now - 3 * 86400).all())
+                                               SocialSignal.ts >= now - 3 * 86400,
+                                               # 12 Dec 2026: only readings made by the current, strict gate
+                                               SocialSignal.query.like("%(gate 2)%")).all())
     random.shuffle(rows)
     n = agree = 0
     bad = []

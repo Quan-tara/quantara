@@ -1808,6 +1808,11 @@ def api_audit():
         except Exception as e:
             session.rollback()
             out["players_lean"] = {"error": str(e)[:120]}
+        try:                                         # 12 Dec 2026: narratives that travel together
+            from engine.constellations import status as k_status
+            out["constellations"] = k_status(session)
+        except Exception as e:
+            out["constellations"] = {"error": str(e)[:120]}
         try:                                         # 12 Dec 2026: how the shared AI calls are doing today
             from engine.narratives import ai_status
             out["ai_calls"] = ai_status()

@@ -715,6 +715,7 @@ function narrCard(n, bySid, now) {
     <a class="narr-name" href="/n/${n.id}">${esc(n.headline || n.name)}</a>
     ${n.new ? `<div class="narr-new"><b>What's new:</b> ${esc(n.new)}</div>` : `<div class="narr-claim">${esc(n.claim)}</div>`}
     ${quoteHtml(n.quote)}
+    ${n.wave && n.wave.others ? `<div class="card-meta"><span>🌊 Part of a wider wave: <b>${esc(n.wave.name)}</b> · with ${n.wave.others} other narrative${n.wave.others === 1 ? "" : "s"}${n.wave.trend === "growing" ? " · growing" : ""}</span></div>` : ""}
     ${n.crowd ? `<div class="card-meta"><span>🎲 ${esc(n.crowd)}</span></div>` : ""}
     ${(n.bets || []).length ? `<div style="display:grid;gap:6px">${n.bets.map(b => `<a class="nbet" href="/n/${n.id}">
         <span>🎯</span><span class="t" title="${esc(b.question)}">${esc(b.short || b.question)}</span>

@@ -61,6 +61,7 @@ input.u { width: 64px; font: 13px var(--mono); padding: 6px; border-radius: 4px;
 .quote span { display: block; font-style: normal; font-size: 12px; color: var(--muted); margin-top: 4px }
 .hist { font-size: 13px; border-left: 3px solid var(--line); padding-left: 8px; color: var(--muted) }
 .hist b { color: var(--text) }
+  .wave-name { font-size: 1.15rem; font-weight: 600; text-wrap: balance; }
 </style>
 
 <header>
@@ -313,12 +314,18 @@ async function load() {
     ${n.variants && n.variants.length ? `<section class="panel"><span class="lbl">How it mutates — the new twist each story adds</span>
       <div class="list">${n.variants.map(v => `<div class="li"><span>${esc(v.text)}</span><div class="m">${v.brand ? `<span>${esc(v.brand)}</span>` : ""}<span>${day(v.ts)}</span></div></div>`).join("")}</div></section>` : ""}
 
-    <section class="panel">
+    ${n.constellation ? `<section class="panel">
+      <span class="lbl">Part of a wider wave · ${esc({growing: "growing", fading: "fading", steady: "steady"}[n.constellation.trend] || "")}</span>
+      <div class="wave-name">${esc(n.constellation.name)}</div>
+      <div class="m" style="margin:2px 0 8px">${n.constellation.stories_7d} stories across these narratives this week (${n.constellation.prev_7d} the week before). Narratives that travel together hit harder than one alone.</div>
+      <div class="list">${n.constellation.partners.map(r => `<div class="li"><a href="/n/${r.id}">“${esc(r.name)}”</a>
+          <div class="m">${r.why.map(w => `<span>${esc(w)}</span>`).join("")}<span>${r.stories_7d} this week</span></div></div>`).join("")}</div>
+    </section>` : `<section class="panel">
       <span class="lbl">Linked narratives</span>
       ${n.related && n.related.length ? `<div class="list">${n.related.map(r => `<div class="li"><a href="/n/${r.id}">“${esc(r.name)}”</a>
           <div class="m">${r.meaning ? `<span>close in meaning (${Math.round(r.meaning * 100)}%)</span>` : ""}${r.brands.length ? `<span>same brands: ${r.brands.map(esc).join(", ")}</span>` : ""}</div></div>`).join("")}</div>`
         : `<div class="empty">No linked narrative right now.</div>`}
-    </section>
+    </section>`}
 
     <section class="panel">
       <span class="lbl">What it costs brands · for companies</span>

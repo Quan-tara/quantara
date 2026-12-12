@@ -527,6 +527,13 @@ def collect_arena(name, profile):
                 stories = ni.group_stories(articles, same=same_brand_story)
         except Exception as e:
             print(f"⚠️ [everyday] discovery news error: {e}")
+    try:                                                 # 12 Dec 2026: the biggest stories' articles read by the AI
+        from engine.story_articles import check_groups
+        check_groups(stories, same_brand_story if name in ("brands", "everyday") else None)
+    except Exception as e:
+        print(f"⚠️ [{name}] story articles: {e}")
+        for s_ in stories:
+            s_.pop("_articles", None)
     try:                                                 # 6 Dec 2026: tags read by the AI, not word lists (engine/tags)
         from engine.tags import tag_stories
         tag_stories(stories, name)

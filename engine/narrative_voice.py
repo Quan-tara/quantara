@@ -20,7 +20,7 @@ from sqlalchemy import Column, Float, Integer, String, Text
 
 from db.database import Base
 
-V = 2                    # version of the prompt below: a higher one rewrites every narrative once
+V = 3                    # version of the prompt below: a higher one rewrites every narrative once (3 = quotes: US food only)
                          # (2: the headline is the belief, never one brand — the brand goes in "what's new")
 REDO_H = 3               # a narrative's text is rewritten at most this often (when a newer story joined it)
 MAX_PER_RUN = 4
@@ -72,7 +72,8 @@ Good headlines (from other narratives):
 Answer JSON only: {{"headline": "...", "new": "..."{quote_json}}}"""
 
 _QUOTE = """- "quote": the number of the ONE post below that best says this belief in a real person's words - clear on its own,
-  on topic, no insults at a private person, no slurs, no swearing at someone. 0 if none fits.
+  on topic, about FOOD OR DRINK in the UNITED STATES (not medicine or devices, not another country), no insults at a private
+  person, no slurs, no swearing at someone. 0 if none fits.
 Posts:
 {posts}
 """

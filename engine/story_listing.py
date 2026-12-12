@@ -486,11 +486,19 @@ def update_listings(stories, session, now=None, arena="food"):
         if rules.get("min_talk") and not talked_about(session, s["sid"], s.get("company"), rules["min_talk"]):
             continue
         clean = None
+        ai_co = None
         if rules.get("bet") == "tip":
-            # only the articles the AI reads as this story count toward its start (12 Dec 2026)
             from engine import story_articles as SA
             from engine.tipping import SPREAD_MIN_OUTLETS
-            clean = SA.for_listing(s, _lead_brand(s.get("title")) or s.get("company"))
+            # 12 Dec 2026: trouble for a US food or drink company at all? and which one — read by the AI, not a brand word
+            # (the MTA's subway, a Ford crash, Instagram and analyst upgrades were listed on a word)
+            fc = SA.food_trouble(session, s)
+            if fc is None or not fc["ok"]:
+                continue                          # not read yet (next run), or not food & drink trouble
+            ai_co = fc["company"]
+            s = {**s, "company": ai_co}
+            # only the articles the AI reads as this story count toward its start (12 Dec 2026)
+            clean = SA.for_listing(s, ai_co)
             if clean is None or clean["outlets"] < SPREAD_MIN_OUTLETS:
                 continue                          # not read yet (AI busy: next run), or spreading only by unrelated articles
         if room is not None:
@@ -509,7 +517,7 @@ def update_listings(stories, session, now=None, arena="food"):
             from engine.story_market import make_line, make_outlets_bet, make_cave_bet
             if tip:
                 bet = _tip_bet({**s, "outlets": clean["outlets"], "all_outlets": clean["outlet_names"],
-                                "company": _lead_brand(s.get("title")) or s.get("company")}, closes, rl)
+                                "company": ai_co or _lead_brand(s.get("title")) or s.get("company")}, closes, rl)
             elif cave:
                 bet = make_cave_bet({**s, "company": _lead_brand(s.get("title")) or s.get("company")}, closes)
             elif rules.get("bet") in ("outlets", "cave"):
@@ -525,6 +533,8 @@ def update_listings(stories, session, now=None, arena="food"):
             snap0["judged"] = clean["judged"]
             from engine import story_articles as SA
             SA.apply(snap0)
+        if ai_co:
+            snap0["lead_brand"] = snap0["company"] = ai_co
         if bet:
             snap0["bet"] = bet
         n = Narrative(sid=s["sid"], title=s["title"], url=s["url"], source=s["source"], arena=arena,
@@ -572,6 +582,12 @@ def update_listings(stories, session, now=None, arena="food"):
         except Exception as e:
             session.rollback()
             print(f"⚠️ foreign story retire error: {e}")
+        try:                                      # 12 Dec 2026: food & drink trouble only — read once by the AI
+            from engine.story_articles import retire_not_food
+            retire_not_food(session, now)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ not-food story retire error: {e}")
 
     if rules.get("bet") == "tip":
         try:                                      # phase 2: timelines + company responses (recorded only)

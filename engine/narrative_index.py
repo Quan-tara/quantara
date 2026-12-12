@@ -647,83 +647,121 @@ def _brand_clash(a, b):
     return bool(ca and cb and ca != cb)
 
 
+JOIN_SAMPLE = 30          # an article is compared with the story's latest members, at most this many
+JOIN_MIN    = 2           # …and joins when it matches at least two of them (one, while the story has one article)
+JOIN_SHARE  = 0.5         # …or at least half of them
+
+
+def _fit(a, members, same):
+    """(joins?, how well) — an article joins a story when it matches at least JOIN_MIN of its latest members or half of
+    them; one match is not enough (that is how a chain starts). 0 when a brand clashes."""
+    if any(_brand_clash(a, m) for m in members):
+        return False, 0.0
+    sample = members[-JOIN_SAMPLE:]
+    hits = sum(1 for m in sample if same(a, m))
+    share = hits / len(sample)
+    return (hits >= min(JOIN_MIN, len(sample)) or share >= JOIN_SHARE) and hits > 0, share + hits / 1000
+
+
+def _typical(m, same):
+    """The article that matches the most of the others — the story's own headline, never an outlier (12 Dec 2026: the
+    lead could be an article that joined through one other, and the senator's outbreak letter led a cereal recall)."""
+    if len(m) <= 2:
+        return {id(x): 0 for x in m}
+    sample = m[-30:]
+    return {id(x): sum(1 for y in sample if y is not x and same(x, y)) for x in m}
+
+
 def group_stories(articles, same=None):
-    """Greedy clustering: each article joins the first story it matches.
+    """Clustering: each article joins the story it fits best, and only when it matches at least two of that story's latest
+    members (or half of them). 12 Dec 2026: before, matching ANY one member was enough, so stories grew in chains — "Post's recall
+    shows how a food recall works" pulled in "How the UFC actually works", which pulled in "How does debt relief work?".
     `same`: an arena's own matching rule (default: food rule)."""
     same = same or _same_story
     stories = []
     for a in sorted(articles, key=lambda x: x["ts"]):      # oldest first
+        best, bf = None, 0.0
         for s in stories:
-            if any(same(a, m) for m in s["members"]) and not any(_brand_clash(a, m) for m in s["members"]):
-                s["members"].append(a)
-                break
+            ok, f = _fit(a, s["members"], same)
+            if ok and f > bf:
+                best, bf = s, f
+        if best is not None:
+            best["members"].append(a)
         else:
             stories.append({"members": [a]})
     if not any(a.get("brand") for a in articles):      # brand arenas match by brand instead
         stories = _merge_same_event(stories)
+    return sort_stories([build_story(s["members"], same) for s in stories])
 
-    out = []
-    for s in stories:
-        m = s["members"]
-        from engine.network import independent_outlets
-        raw_outlets = sorted({x["source"] for x in m})
-        outlets = independent_outlets(m) or raw_outlets      # 1 Dec 2026: reprints / aggregator copies count once
-        regions = sorted({x["region"] for x in m})
-        severity = max(x["severity"] for x in m)
-        negativity = sum(x["negativity"] for x in m) / len(m)
-        cats = set().union(*(x["categories"] for x in m))
-        spread = any(x["spread"] for x in m)
-        # headline to show: from a real news outlet if possible, the most widely-worded recent one
-        lead = max(m, key=lambda x: (outlet_weight(x["source"]) == 1.0, not x.get("reach"),
-                                     len(x["tokens"]), x["ts"]))
-        n_out = len(outlets)
-        n_eff = round(sum(outlet_weight(o) for o in outlets), 2)
-        score = severity * 0.5 + negativity * 0.2 + min(1.0, math.log2(1 + n_out) / 4) * 0.6
-        impact = max(1, min(5, round(1 + severity * 2 + math.log2(1 + n_out))))
-        # CRISIS needs real harm (deaths, hospitalisations, Class I) AND pickup
-        if severity >= 0.5 and n_out >= 3:
-            tier, tier_label = "t1", "CRISIS"
-        elif n_out >= 5 or severity >= 0.5:
-            tier, tier_label = "t2", "STRESS"
-        else:
-            tier, tier_label = "t3", "WATCH"
-        recent_12h = sum(1 for x in m if x["ts"] >= time.time() - 12 * 3600)
-        try:                                       # 6 Dec 2026: the story's meaning (mean of its headlines), if read
-            from engine.news_feed import story_vec
-            svec = story_vec(m)
-        except Exception:
-            svec = None
-        out.append({
-            "vec":        svec,
-            "tokens":     sorted(set().union(*(x["tokens"] for x in m))),
-            "hazards":    sorted(set().union(*(x["hazards"] for x in m))),
-            "recent_12h": recent_12h,
-            "title":      lead["title"],
-            "source":     lead["source"],
-            "url":        lead["url"],
-            "ts":         max(x["ts"] for x in m),
-            "first_ts":   min(x["ts"] for x in m),
-            "outlets":    n_out,
-            "outlets_raw": len(raw_outlets),
-            "outlets_eff": n_eff,
-            "articles":   len(m),
-            "regions":    regions,
-            "categories": sorted(cats),
-            "severity":   round(severity, 3),
-            "negativity": round(negativity, 3),
-            "spread":     spread,
-            "spread_r":   spread_rate(m),
-            "score":      round(score, 4),
-            "impact":     impact,
-            "tier":       tier,
-            "tier_label": tier_label,
-            "all_outlets": outlets,
-            "raw_titles": [x.get("raw_title") or x["title"] for x in m],
-            # article list (newest first) — kept for listed stories' pages, not stored per reading
-            "members":    [{"title": x["title"], "source": x["source"], "url": x["url"],
-                            "ts": x["ts"], "region": x["region"]}
-                           for x in sorted(m, key=lambda x: x["ts"], reverse=True)[:40]],
-        })
+
+def build_story(m, same=None):
+    """One story from its articles (also used again after the AI took articles out, engine/story_articles)."""
+    same = same or _same_story
+    from engine.network import independent_outlets
+    raw_outlets = sorted({x["source"] for x in m})
+    outlets = independent_outlets(m) or raw_outlets      # 1 Dec 2026: reprints / aggregator copies count once
+    regions = sorted({x["region"] for x in m})
+    severity = max(x["severity"] for x in m)
+    negativity = sum(x["negativity"] for x in m) / len(m)
+    cats = set().union(*(x["categories"] for x in m))
+    spread = any(x["spread"] for x in m)
+    # headline to show: from a real news outlet if possible, the most typical one (matches most of the others),
+    # then the most widely worded, the most recent
+    typ = _typical(m, same)
+    lead = max(m, key=lambda x: (outlet_weight(x["source"]) == 1.0, typ.get(id(x), 0), not x.get("reach"),
+                                 len(x["tokens"]), x["ts"]))
+    n_out = len(outlets)
+    n_eff = round(sum(outlet_weight(o) for o in outlets), 2)
+    score = severity * 0.5 + negativity * 0.2 + min(1.0, math.log2(1 + n_out) / 4) * 0.6
+    impact = max(1, min(5, round(1 + severity * 2 + math.log2(1 + n_out))))
+    # CRISIS needs real harm (deaths, hospitalisations, Class I) AND pickup
+    if severity >= 0.5 and n_out >= 3:
+        tier, tier_label = "t1", "CRISIS"
+    elif n_out >= 5 or severity >= 0.5:
+        tier, tier_label = "t2", "STRESS"
+    else:
+        tier, tier_label = "t3", "WATCH"
+    recent_12h = sum(1 for x in m if x["ts"] >= time.time() - 12 * 3600)
+    try:                                       # 6 Dec 2026: the story's meaning (mean of its headlines), if read
+        from engine.news_feed import story_vec
+        svec = story_vec(m)
+    except Exception:
+        svec = None
+    return {
+        "vec":        svec,
+        "tokens":     sorted(set().union(*(x["tokens"] for x in m))),
+        "hazards":    sorted(set().union(*(x["hazards"] for x in m))),
+        "recent_12h": recent_12h,
+        "title":      lead["title"],
+        "source":     lead["source"],
+        "url":        lead["url"],
+        "ts":         max(x["ts"] for x in m),
+        "first_ts":   min(x["ts"] for x in m),
+        "outlets":    n_out,
+        "outlets_raw": len(raw_outlets),
+        "outlets_eff": n_eff,
+        "articles":   len(m),
+        "regions":    regions,
+        "categories": sorted(cats),
+        "severity":   round(severity, 3),
+        "negativity": round(negativity, 3),
+        "spread":     spread,
+        "spread_r":   spread_rate(m),
+        "score":      round(score, 4),
+        "impact":     impact,
+        "tier":       tier,
+        "tier_label": tier_label,
+        "all_outlets": outlets,
+        "raw_titles": [x.get("raw_title") or x["title"] for x in m],
+        # article list (newest first) — kept for listed stories' pages, not stored per reading
+        "members":    [{"title": x["title"], "source": x["source"], "url": x["url"],
+                        "ts": x["ts"], "region": x["region"]}
+                       for x in sorted(m, key=lambda x: x["ts"], reverse=True)[:40]],
+        "_articles":  list(m),
+    }
+
+
+def sort_stories(out):
     out.sort(key=lambda s: (s["score"], s["ts"]), reverse=True)
     return out
 
@@ -1166,6 +1204,13 @@ def calculate_narrative_index() -> dict:
     try:
         articles, stats = pull_rss_articles()
         stories = group_stories(articles)
+        try:                                     # 12 Dec 2026: the biggest stories' articles read by the AI
+            from engine.story_articles import check_groups
+            check_groups(stories, None, session)
+        except Exception as e:
+            print(f"⚠️ [food] story articles: {e}")
+            for s_ in stories:
+                s_.pop("_articles", None)
         print(f"🧩 {len(articles)} articles grouped into {len(stories)} distinct stories")
         try:                                     # 6 Dec 2026: tags read by the AI, not word lists (engine/tags)
             from engine.tags import tag_stories

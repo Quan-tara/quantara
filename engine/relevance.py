@@ -100,13 +100,18 @@ def status():
 
 _BELIEF_PROMPT = """A belief people retell about US food & drink companies: "{claim}"
 
-Below are social media posts found with words of that belief. Which of them EXPRESS, SHARE, ARGUE ABOUT or REACT TO
-this belief (agreeing or disagreeing)? Be strict: a post that only shares a word ("price", "shrink") but is about
-something else — a recipe, a sale, a joke on another topic — does NOT count. When unsure, leave it out.
+Below are social media posts. Which of them EXPRESS, SHARE, ARGUE ABOUT or REACT TO this belief (agreeing or disagreeing)?
+Be strict. NOT about this belief:
+- a post that only shares a word or a topic ("price", "safety", "closing") but is about something else;
+- a post about medicine, medical devices, housing, energy or anything that is not food or drink;
+- a post about another country (German businesses, UK supermarkets…) — only the United States counts;
+- a recipe, a sale, a joke on another topic.
+When unsure, leave it out.
 
 {items}
 
-Answer JSON only: {{"about": [numbers of the posts about this belief]}}"""
+For every post you keep, say in a few words what in the post ties it to this belief.
+Answer JSON only: {{"about": [{{"n": <number>, "what": "<what ties it to this belief>"}}]}}"""
 
 
 def about_belief(belief_id, claim, texts, ask=None):
@@ -125,18 +130,13 @@ def about_belief(belief_id, claim, texts, ask=None):
         items = "\n".join(f"{n + 1}. {texts[i].replace(chr(10), ' ')[:240]}" for n, i in enumerate(todo))
         _state["calls"] += 1
         try:
-            res = ask(_BELIEF_PROMPT.format(claim=(claim or "")[:220], items=items), max_tokens=120)
+            res = ask(_BELIEF_PROMPT.format(claim=(claim or "")[:220], items=items), max_tokens=60 + 30 * len(todo))
         except Exception as e:
             res, _state["last_error"] = None, str(e)[:120]
         if not isinstance(res, dict) or not isinstance(res.get("about"), list):
             _state["last_error"] = _state["last_error"] or "AI not available"
             return None
-        yes = set()
-        for x in res["about"]:
-            try:
-                yes.add(int(x))
-            except (TypeError, ValueError):
-                pass
+        yes = _kept(res["about"])
         for n, i in enumerate(todo):
             _cache[keys[i]] = (n + 1) in yes
     return [_cache.get(k) for k in keys]          # None = not judged yet (more than MAX_ITEMS new ones): next round

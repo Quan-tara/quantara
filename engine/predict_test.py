@@ -342,6 +342,62 @@ def test_narratives(session, now):
     return out | {"growth_vs_next3": raw, "last3_vs_next3": base, "growth_beyond_last3": pr, "p": p, "verdict": v}
 
 
+# ───────────────────────────── 3b: constellations (12 Dec 2026) ─────────────────────────────
+def test_constellations(session, now):
+    """Built at past moments from data before them (engine/constellations.build; meaning uses today's centres):
+    1. do partners' stories in the last 3 days come before a narrative's next 3 days, beyond its own last 3 days?
+    2. are the brands a narrative reaches in the next 7 days the ones its partners already carried?"""
+    from engine import constellations as K
+    events, _names, vecs, join, merge = K._live_inputs(session, now, days=K.LIVE_DAYS, extra_days=MAX_DAYS)
+    t0 = now - MAX_DAYS * 86400
+    samples, b_around, h_around, b_other, h_other, grouped = [], 0, 0, 0, 0, 0
+    d = math.floor(t0 / 86400) * 86400 + 86400
+    while d + 3 * 86400 <= now:
+        g = K.build(events, vecs, join, merge, d)
+        partners = {}
+        for grp in g["groups"]:
+            for m in grp:
+                partners[m] = [x for x in grp if x != m]
+        seen_brands = set().union(*g["brands"].values()) if g["brands"] else set()
+        for nid, per in g["daily"].items():
+            if not sum(per[-14:]):
+                continue
+            nxt = sum(1 for ts, _ in events[nid] if d <= ts < d + 3 * 86400)
+            pl3 = sum(sum(g["daily"][x][-3:]) for x in partners.get(nid, []))
+            samples.append((pl3, sum(per[-3:]), nxt))
+            if nid in partners and d + 7 * 86400 <= now:
+                grouped += 1
+                own = {b for ts, b in events[nid] if ts < d and b}
+                new = {b for ts, b in events[nid] if d <= ts < d + 7 * 86400 and b} - own
+                around = set().union(*[g["brands"].get(x, set()) for x in partners[nid]]) - own
+                other = seen_brands - own - around
+                b_around += len(around); h_around += len(new & around)
+                b_other += len(other); h_other += len(new & other)
+        d += 3 * 86400
+    out = {"what": "constellations built at past moments: partners' stories vs a narrative's next 3 days; brands it reached "
+                   "next vs brands its partners carried", "cases": len(samples), "grouped_cases": grouped}
+    if len(samples) < MIN_N:
+        return out | {"verdict": f"collecting — {len(samples)} cases, {MIN_N} needed"}
+    pa, l3, n3 = zip(*samples)
+    pr, p, _used = stratified(pa, n3, [l3])
+    ra = h_around / b_around if b_around else None
+    ro = h_other / b_other if b_other else None
+    lift = round(ra / ro, 2) if ra and ro else None
+    v1 = (f"partners' stories come before its own (extra {pr:+.2f}, p {p})" if pr >= 0.1 and p < 0.05 else
+          f"partners' stories add little beyond its own last 3 days ({pr:+.2f}, p {p})")
+    if h_around < 8:
+        v2 = f"next brands: collecting — {h_around} hits among partners' brands, 8 needed"
+    elif lift and lift >= 2:
+        v2 = f"next brands: a partner's brand is {lift}× as likely to be hit next as any other brand in the news"
+    else:
+        v2 = f"next brands: partners' brands are not clearly more likely ({lift}×)"
+    return out | {"partners_beyond_last3": pr, "p": p,
+                  "next_brands": {"partners_brands": b_around, "hit": h_around, "rate": round(ra, 4) if ra is not None else None,
+                                  "other_brands": b_other, "other_hit": h_other,
+                                  "other_rate": round(ro, 4) if ro is not None else None, "lift": lift},
+                  "verdict": v1 + "; " + v2}
+
+
 # ───────────────────────────── 4: narrative bets ─────────────────────────────
 def test_narrative_bets(session, now):
     from engine.narrative_bets import NarrativeBet
@@ -364,7 +420,7 @@ def build(session, now=None):
     out = {"ts": now, "note": ("Does it predict? Each test freezes what the site said at a moment and counts what happened "
                                "AFTER it, against the plain baseline (a big story stays big). Recorded only.")}
     for key, fn in (("stories", test_stories), ("tip_chance", test_tip), ("narratives", test_narratives),
-                    ("narrative_bets", test_narrative_bets)):
+                    ("constellations", test_constellations), ("narrative_bets", test_narrative_bets)):
         try:
             out[key] = fn(session, now)
         except Exception as e:
@@ -387,8 +443,10 @@ def run(session=None, now=None, force=False):
     s = session or SessionLocal()
     try:
         _table(s)
-        last = s.query(PredictTest.ts).order_by(PredictTest.ts.desc()).first()
-        if not force and last and now - last[0] < EVERY_S:
+        last = s.query(PredictTest.ts, PredictTest.report).order_by(PredictTest.ts.desc()).first()
+        # a test added since the last run (12 Dec 2026: constellations) runs at once rather than the next day
+        fresh = last and all(k in json.loads(last[1] or "{}") for k in ("constellations",))
+        if not force and last and fresh and now - last[0] < EVERY_S:
             return None
     finally:
         if session is None:
@@ -405,7 +463,7 @@ def run(session=None, now=None, force=False):
             s2.commit()
             _state["last_error"] = None
             print("🔮 does it predict: " + " | ".join(f"{k}: {(rep.get(k) or {}).get('verdict', '')[:60]}"
-                                                    for k in ("stories", "tip_chance", "narratives")))
+                                                    for k in ("stories", "tip_chance", "narratives", "constellations")))
         except Exception as e:
             s2.rollback()
             _state["last_error"] = str(e)[:200]

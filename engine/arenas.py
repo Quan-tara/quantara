@@ -613,7 +613,8 @@ def collect_all_arenas():
                          ("meaning", "engine.meaning"), ("community map", "engine.communities"),
                          ("impact per narrative", "engine.impact"), ("loss model", "engine.loss"),
                          ("sales test", "engine.sales_test"), ("players' lean", "engine.crowd_heat"),
-                         ("does it predict", "engine.predict_test"), ("narrative lives", "engine.narrative_archive")):
+                         ("does it predict", "engine.predict_test"), ("narrative lives", "engine.narrative_archive"),
+                         ("constellations", "engine.constellations")):
         try:
             import importlib
             importlib.import_module(_mod).run()

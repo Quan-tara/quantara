@@ -780,6 +780,17 @@ def board_live(session, now=None, days=14, max_n=12):
                       "half_life_days": ep.get("half_life_days"), "listed_sids": by_b.get(b.id, []),
                       "emotion": (x.get("emotion") or {}).get("now") if isinstance(x.get("emotion"), dict) else None,
                       "latest": x["carriers"][:3]})
+    try:                                  # 12 Dec 2026: the wider wave each narrative travels in (engine/constellations)
+        from engine.constellations import current as _k
+        kc = _k(session, now)
+        gby = {g["key"]: g for g in kc["groups"]}
+        for n in out:
+            g = gby.get(kc["of"].get(n["id"]))
+            n["wave"] = ({"key": g["key"], "name": g["name"], "trend": g["trend"], "others": len(g["members"]) - 1}
+                         if g else None)
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ board waves: {e}")
     rank = {"spreading": 0, "steady": 1, "fading": 2, "dormant": 3}
     out.sort(key=lambda n: (not n["listed_sids"], rank.get(n["phase"], 4), -n["last_3d"], -n["stories"]))
     _voice(session, out)
@@ -840,6 +851,13 @@ def detail(session, bid, now=None):
         x["related"] = sorted(rel.values(), key=lambda r: -(r["meaning"] or 0) - 0.05 * len(r["brands"]))[:8]
     except Exception:
         x["related"] = []
+    try:                                             # 12 Dec 2026: the constellation it travels in (engine/constellations)
+        from engine.constellations import for_belief as _k
+        x["constellation"] = _k(session, b.id, now)
+    except Exception as e:
+        session.rollback()
+        x["constellation"] = None
+        print(f"⚠️ constellation for {b.id}: {e}")
     try:                                             # step 3: what it means to the people carrying it, and who they are
         from engine.meaning import for_belief as _m
         x["meaning"] = _m(session, ids, now=now)

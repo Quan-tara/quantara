@@ -651,6 +651,25 @@ def exposure(session, brand, now=None):
                     "pressure": p["pressure"], "stories_7d": p["stories_7d"], "damage_20d": d["estimate_20d"],
                     "cases": d["own_cases"], "audience_overlap": overlap,
                     "score": round(p["pressure"] * _damage_weight(d["estimate_20d"], d["all_mean"]) * (1 if key in carriers else 0.5), 3)})
+    try:                       # 12 Dec 2026: Shiller #3 — narratives travelling with the ones that carry it (engine/constellations)
+        from engine import constellations as K
+        have = {x["id"] for x in out}
+        for nid, via, gname in K.around_brand(session, key, now):
+            b = B._resolve(session, nid)
+            if not b or b.id in have:
+                continue
+            have.add(b.id)
+            p = pressure(session, b, now)
+            d = damage(session, b, now)
+            vb = B._resolve(session, via)
+            out.append({"id": b.id, "name": b.name, "claim": b.claim,
+                        "how": f"travels with “{vb.name if vb else ''}” ({gname})", "pressure": p["pressure"],
+                        "stories_7d": p["stories_7d"], "damage_20d": d["estimate_20d"], "cases": d["own_cases"],
+                        "audience_overlap": None,
+                        "score": round(p["pressure"] * _damage_weight(d["estimate_20d"], d["all_mean"]) * 0.25, 3)})
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ exposure via constellations: {e}")
     out.sort(key=lambda x: -x["score"])
     return {"brand": brand, "narratives": out, "total": round(sum(x["score"] for x in out), 3)}
 

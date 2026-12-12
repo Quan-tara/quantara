@@ -458,6 +458,7 @@ def collect_arena(name, profile):
     from db.database import SessionLocal
     from db.models import ArenaReading
     from engine.story_listing import update_listings
+    ni.beat(f"{name}: news feeds")
     articles, stats = ni.pull_rss_articles(profile)
     if name == "everyday":
         try:                                             # 6 Dec 2026: every article read, kept by meaning (engine/news_feed)
@@ -479,6 +480,7 @@ def collect_arena(name, profile):
         trending, tstats = pull_trending(seen)
         articles += trending
         stats = {**stats, **tstats, "feeds_ok": stats.get("feeds_ok", 0) + tstats.get("trends_ok", 0)}
+        ni.beat(f"{name}: reddit")
         try:                                             # Reddit, a few subreddits per run (23 Nov 2026)
             from engine.everyday import pull_reddit
             reddit, rstats = pull_reddit(seen)
@@ -502,8 +504,10 @@ def collect_arena(name, profile):
         strict = [a for a in articles if _strict((a.get("raw_title") or a["title"]).lower())]
         known = set().union(*(a["names"] for a in strict)) if strict else set()
         articles = [a for a in articles if a in strict or (a["names"] & known)]
+    ni.beat(f"{name}: grouping {len(articles)} articles")
     stories = ni.group_stories(articles, same=same_brand_story if name in ("brands", "everyday") else None)
     if name == "everyday":
+        ni.beat(f"{name}: reach check")
         try:
             from engine.everyday import reach_check
             extra = reach_check(stories, articles)
@@ -516,6 +520,7 @@ def collect_arena(name, profile):
                 stories = ni.group_stories(articles, same=same_brand_story)
         except Exception as e:
             print(f"⚠️ [everyday] reach check error: {e}")
+        ni.beat(f"{name}: discovery news")
         try:
             from engine.everyday import discovery_news, brand_in
             found = discovery_news(articles)
@@ -527,6 +532,7 @@ def collect_arena(name, profile):
                 stories = ni.group_stories(articles, same=same_brand_story)
         except Exception as e:
             print(f"⚠️ [everyday] discovery news error: {e}")
+    ni.beat(f"{name}: article check")
     try:                                                 # 12 Dec 2026: the biggest stories' articles read by the AI
         from engine.story_articles import check_groups
         check_groups(stories, same_brand_story if name in ("brands", "everyday") else None)
@@ -534,6 +540,7 @@ def collect_arena(name, profile):
         print(f"⚠️ [{name}] story articles: {e}")
         for s_ in stories:
             s_.pop("_articles", None)
+    ni.beat(f"{name}: tags")
     try:                                                 # 6 Dec 2026: tags read by the AI, not word lists (engine/tags)
         from engine.tags import tag_stories
         tag_stories(stories, name)
@@ -542,6 +549,7 @@ def collect_arena(name, profile):
     by_title = {}
     for a in articles:
         by_title.setdefault(a.get("raw_title") or a["title"], a)
+    ni.beat(f"{name}: company")
     try:                                                 # 6 Dec 2026: the company is read by meaning, not guessed
         company_by_meaning(stories)
     except Exception as e:
@@ -560,7 +568,9 @@ def collect_arena(name, profile):
                 s["trending"] = {"term": top["trend"], "traffic": top.get("traffic") or 0}
     session = SessionLocal()
     try:
+        ni.beat(f"{name}: story ids")
         ni.assign_story_ids(stories, session, arena=name)
+        ni.beat(f"{name}: listings")
         try:
             update_listings(stories, session, arena=name)
         except Exception as e:
@@ -594,11 +604,13 @@ def collect_all_arenas():
                 collect_arena(name, profile)
         except Exception as e:
             print(f"❌ [{name}] arena collector error: {e}")
+    ni.beat("behaviour checks")
     try:
         from engine.behaviour import run_behaviour_checks
         run_behaviour_checks()
     except Exception as e:
         print(f"❌ behaviour recorder error: {e}")
+    ni.beat("narrative life")
     try:                                         # 29 Nov 2026: do narratives make people act, and how long do they live
         from engine.narrative_life import run as _narrative_life
         _narrative_life()
@@ -615,6 +627,7 @@ def collect_all_arenas():
                          ("sales test", "engine.sales_test"), ("players' lean", "engine.crowd_heat"),
                          ("does it predict", "engine.predict_test"), ("narrative lives", "engine.narrative_archive"),
                          ("constellations", "engine.constellations")):
+        ni.beat(_label)
         try:
             import importlib
             importlib.import_module(_mod).run()

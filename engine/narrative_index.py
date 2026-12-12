@@ -672,6 +672,22 @@ def _typical(m, same):
     return {id(x): sum(1 for y in sample if y is not x and same(x, y)) for x in m}
 
 
+def _keys(a):
+    return {"w:" + t for t in (a.get("tokens") or ())} | {"n:" + str(n).lower() for n in (a.get("names") or ())} | \
+           ({"b:" + str(a["brand"]).lower()} if a.get("brand") else set())
+
+
+def _meaning_line():
+    """The same-event line for headlines with a meaning vector (engine/news_feed), or None — then every story is compared."""
+    try:
+        from engine import news_feed as nf
+        if nf._line["v"] is None or time.time() - nf._line["ts"] > 600:
+            nf.same_story({"vec": [1.0]}, {"vec": [1.0]})          # refreshes the line
+        return float(nf._line["v"]) if nf._line["v"] is not None else None
+    except Exception:
+        return None
+
+
 def group_stories(articles, same=None):
     """Clustering: each article joins the story it fits best, and only when it matches at least two of that story's latest
     members (or half of them). 12 Dec 2026: before, matching ANY one member was enough, so stories grew in chains — "Post's recall
@@ -679,16 +695,40 @@ def group_stories(articles, same=None):
     `same`: an arena's own matching rule (default: food rule)."""
     same = same or _same_story
     stories = []
+    # 12 Dec 2026: an article is compared only with stories it COULD match — one that shares a word or a brand with it,
+    # or holds a headline close to it in meaning (one vector product). Comparing with every story's 30 latest members
+    # grew with the day's articles until one pass took longer than the 15-minute cycle and the collector stalled.
+    # Both matching rules need a shared word/brand or a meaning match, so the result is the same, only faster.
+    line = _meaning_line()
+    by_word = {}                                           # word / brand → stories holding it
+    vecs, vec_story = [], []                               # every placed article with a meaning vector
     for a in sorted(articles, key=lambda x: x["ts"]):      # oldest first
-        best, bf = None, 0.0
-        for s in stories:
-            ok, f = _fit(a, s["members"], same)
-            if ok and f > bf:
-                best, bf = s, f
-        if best is not None:
-            best["members"].append(a)
+        if line is None:
+            cand = range(len(stories))
         else:
-            stories.append({"members": [a]})
+            keys = _keys(a)
+            cand = set()
+            for k in keys:
+                cand |= by_word.get(k, set())
+            if a.get("vec") is not None and vecs:
+                import numpy as np
+                sims = np.asarray(vecs) @ np.asarray(a["vec"])
+                cand |= {vec_story[i] for i in np.nonzero(sims >= line - 0.02)[0]}
+        best, bf = None, 0.0
+        for i in sorted(cand):
+            ok, f = _fit(a, stories[i]["members"], same)
+            if ok and f > bf:
+                best, bf = i, f
+        if best is None:
+            stories.append({"members": []})
+            best = len(stories) - 1
+        stories[best]["members"].append(a)
+        if line is not None:
+            for k in _keys(a):
+                by_word.setdefault(k, set()).add(best)
+            if a.get("vec") is not None:
+                vecs.append(a["vec"])
+                vec_story.append(best)
     if not any(a.get("brand") for a in articles):      # brand arenas match by brand instead
         stories = _merge_same_event(stories)
     return sort_stories([build_story(s["members"], same) for s in stories])
@@ -1354,14 +1394,57 @@ def store_index_tick(scores: dict):
 # SCHEDULER
 # ─────────────────────────────────────────────
 
+# 12 Dec 2026: the collector stalled for hours with nothing in the logs. Every step now says where it is; a watchdog
+# writes the collector's exact line to the log (and the audit) when one step takes longer than STUCK_S.
+STUCK_S = 300
+_beat = {"step": "starting", "since": time.time(), "thread": None, "runs": 0, "last_run_s": None, "stuck": None}
+
+
+def beat(step):
+    _beat["step"], _beat["since"] = step, time.time()
+
+
+def collector_status():
+    out = {k: _beat[k] for k in ("step", "runs", "last_run_s", "stuck")}
+    out["in_step_s"] = round(time.time() - _beat["since"])
+    return out
+
+
+def check_stuck(told=None):
+    """→ the (step, since) it reported, or `told` when nothing new is stuck."""
+    import traceback
+    t = _beat.get("thread")
+    if t is None or time.time() - _beat["since"] < STUCK_S or told == (_beat["step"], _beat["since"]):
+        return told
+    frame = sys._current_frames().get(t)
+    stack = traceback.format_stack(frame)[-8:] if frame else []
+    _beat["stuck"] = {"step": _beat["step"], "for_s": round(time.time() - _beat["since"]), "at": time.time(),
+                      "where": [l.strip().replace("\n", " | ")[:300] for l in stack]}
+    print(f"🐢 Collector stuck {round(time.time() - _beat['since'])} s in step '{_beat['step']}':\n" + "".join(stack))
+    return (_beat["step"], _beat["since"])
+
+
+def _watchdog():
+    told = None
+    while True:
+        time.sleep(60)
+        try:
+            told = check_stuck(told)
+        except Exception as e:
+            print(f"⚠️ watchdog: {e}")
+
+
 def run_collector_loop():
     """Start the collector in a background thread. Call from app startup."""
     import threading
 
     def _loop():
         print("🚀 Narrative Index Collector started")
+        _beat["thread"] = threading.get_ident()
         while True:
+            t_run = time.time()
             try:
+                beat("food index")
                 scores = calculate_narrative_index()
                 meta = scores["payload"]["meta"]
                 # No news data at all (every feed failed) → don't record a reading.
@@ -1378,9 +1461,14 @@ def run_collector_loop():
                 collect_all_arenas()
             except Exception as e:
                 print(f"❌ Arena collector error: {e}")
+            _beat["runs"] += 1
+            _beat["last_run_s"] = round(time.time() - t_run)
+            print(f"⏱️ Collector run {_beat['runs']} took {_beat['last_run_s']} s")
+            beat("sleeping")
             time.sleep(COLLECT_EVERY_SECS)
 
     threading.Thread(target=_loop, daemon=True).start()
+    threading.Thread(target=_watchdog, name="collector-watchdog", daemon=True).start()
 
 
 # ─────────────────────────────────────────────

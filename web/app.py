@@ -1809,6 +1809,11 @@ def api_audit():
         except Exception as e:
             session.rollback()
             out["players_lean"] = {"error": str(e)[:120]}
+        try:                                         # 12 Dec 2026: where the background collector is right now
+            from engine.narrative_index import collector_status
+            out["collector"] = collector_status()
+        except Exception as e:
+            out["collector"] = {"error": str(e)[:120]}
         try:                                         # 12 Dec 2026: narratives that travel together
             from engine.constellations import status as k_status
             out["constellations"] = k_status(session)

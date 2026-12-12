@@ -66,6 +66,7 @@ class NarrativeBet(Base):
     status      = Column(String(10), nullable=False, default="OPEN")   # OPEN | SETTLED | VOID
     outcome     = Column(String(3), nullable=True)            # YES | NO
     chance      = Column(Float, nullable=False)               # model chance of YES (0–1) at opening, kept current
+    chance_open = Column(Float, nullable=True)                # the chance at opening, never changed (engine/predict_test)
     base        = Column(Integer, nullable=True)              # spread: stories in the 7 days before opening
     known       = Column(Text, nullable=True)                 # newbrand: JSON list of brands already hit
     evidence    = Column(Text, nullable=True)                 # JSON: what decided it (story, count, judge)
@@ -209,6 +210,7 @@ def open_bets(session, now=None):
             q = question(kind, b.name, brand)
             session.add(NarrativeBet(id=_id(b.id, kind, brand, now), belief_id=b.id, kind=kind, brand=brand, question=q[:240],
                                      opened_at=now, closes_at=now + KIND_DAYS.get(kind, DAYS) * 86400, status="OPEN", chance=round(ch, 4),
+                                     chance_open=round(ch, 4),
                                      known=json.dumps(x["all_brands"])))
             made += 1
     if made:

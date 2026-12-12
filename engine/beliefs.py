@@ -42,6 +42,7 @@ BATCH = 20
 DAILY_CALLS = 150     # 6 Dec 2026: was 40 — re-reading every story after a prompt change ran out of calls mid-evening
 MAX_CALLS_PER_RUN = 3
 LIVE_DAYS = 30
+DORMANT_DAYS = 400    # quiet narratives a returning belief can still find (engine/narrative_archive)
 PROMPT_V = 6          # 3 = extracted + assigned by meaning (6 Dec 2026); 4 = + stance: spreads or corrects the belief;
                       # 5 = + is it about the US at all (an English-language Turkish story about bag fees sat in a narrative)
                       # 6 = + is it about food & drink at all (Spotify, sports betting and the Fed had narratives), and the
@@ -522,7 +523,12 @@ def assign(session, now=None):
     m_ = BS.mu(session)
     live = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - LIVE_DAYS * 86400).all()
     _seed_centroids(session, live)
-    cands = [(b, _vec(b)) for b in live if b.centroid]
+    # 12 Dec 2026: narratives that went quiet (up to DORMANT_DAYS) are candidates too — a belief that comes back joins its
+    # old self (its life and earlier spells stay with it, engine/narrative_archive) instead of starting over as a new one
+    dormant = session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.centroid.isnot(None),
+                                           Belief.last_ts < now - LIVE_DAYS * 86400,
+                                           Belief.last_ts >= now - DORMANT_DAYS * 86400).all()
+    cands = [(b, _vec(b)) for b in live + dormant if b.centroid]
     ex = {l.id: json.loads(l.extract) for l in waiting}
     vecs = embed(session, [e["belief"] for e in ex.values()])
     done = 0
@@ -777,7 +783,8 @@ def board_live(session, now=None, days=14, max_n=12):
     rank = {"spreading": 0, "steady": 1, "fading": 2, "dormant": 3}
     out.sort(key=lambda n: (not n["listed_sids"], rank.get(n["phase"], 4), -n["last_3d"], -n["stories"]))
     _voice(session, out)
-    return {"narratives": out[:max_n], "now": now, "more": max(0, len(out) - max_n)}
+    return {"narratives": out[:max_n], "now": now, "more": max(0, len(out) - max_n),
+            "more_list": [{"id": n["id"], "name": n.get("headline") or n["name"], "stories": n["stories"]} for n in out[max_n:max_n + 40]]}
 
 
 def _voice(session, rows):
@@ -803,6 +810,13 @@ def detail(session, bid, now=None):
     if not b:
         raise LookupError("Narrative not found")
     x = _summary(session, b, now)
+    try:                                             # 12 Dec 2026: its life over time (engine/narrative_archive)
+        from engine.narrative_archive import for_belief as _life
+        x["history"] = _life(session, b.id, asked=int(bid))
+    except Exception as e:
+        session.rollback()
+        x["history"] = None
+        print(f"⚠️ narrative life for {b.id}: {e}")
     ids = _ids_into(session, b.id)
     links = _dedupe(session.query(BeliefLink.sid, BeliefLink.ts, BeliefLink.brand, BeliefLink.title, BeliefLink.variant,
                                   BeliefLink.weight).filter(BeliefLink.belief_id.in_(ids)).order_by(BeliefLink.ts.desc()).all())

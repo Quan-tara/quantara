@@ -59,6 +59,8 @@ input.u { width: 64px; font: 13px var(--mono); padding: 6px; border-radius: 4px;
 .msg { font-size: 12px } .msg.err { color: var(--red) } .msg.ok { color: var(--green) }
 .quote { font-size: 14px; font-style: italic; border-left: 3px solid #c4b5fd; padding: 2px 0 2px 12px; line-height: 1.5 }
 .quote span { display: block; font-style: normal; font-size: 12px; color: var(--muted); margin-top: 4px }
+.hist { font-size: 13px; border-left: 3px solid var(--line); padding-left: 8px; color: var(--muted) }
+.hist b { color: var(--text) }
 </style>
 
 <header>
@@ -221,6 +223,24 @@ function impactHtml(x) {
     <div class="muted" style="font-size:12px">Share move: beta-adjusted, against the S&P 500, for brands with a listed share. Own cases = past and live episodes that carried the same belief, pulled towards the family's average when there are few.</div>`;
 }
 
+function historyHtml(h) {
+  // 12 Dec 2026: the narrative's life over time — why it left the board, earlier times it came back, narratives that joined it
+  if (!h) return "";
+  const out = [], L = h.life;
+  const span = sp => {
+    const d = sp.born && sp.last_story ? Math.max(1, Math.round((sp.last_story - sp.born) / 86400) + 1) : null;
+    return `${day(sp.born)} – ${day(sp.last_story)}${d ? ` (${d} day${d === 1 ? "" : "s"})` : ""} · ${sp.stories || 0} stor${sp.stories === 1 ? "y" : "ies"} · ${sp.brands || 0} brand${sp.brands === 1 ? "" : "s"}`;
+  };
+  if (h.came_from && h.came_from.name)
+    out.push(`<div class="hist">You followed <b>“${esc(h.came_from.name)}”</b> — it joined this narrative${h.came_from.left_ts ? " on " + day(h.came_from.left_ts) : ""}: the same belief.</div>`);
+  if (L && L.status === "left")
+    out.push(`<div class="hist">Left the board on ${day(L.left_ts)} — ${esc(L.why_text || "")}.</div>`);
+  if (L && L.returns)
+    out.push(`<div class="hist">↺ <b>Back again</b> — this belief has come back ${L.returns} time${L.returns === 1 ? "" : "s"}.${(L.spells || []).length ? ` Last time: ${span(L.spells[L.spells.length - 1])}.` : ""}</div>`);
+  if ((h.joined || []).length)
+    out.push(`<div class="hist">Includes ${h.joined.map(j => `<b>“${esc(j.name || j.claim || "a narrative")}”</b>${j.left_ts ? ` (joined ${day(j.left_ts)}; before: ${j.stories || 0} stories, ${j.brand_count || 0} brands)` : ""}`).join(", ")} — the same belief, its history kept here.</div>`);
+  return out.join("");
+}
 async function load() {
   const id = location.pathname.split("/").pop();
   let n;
@@ -241,6 +261,7 @@ async function load() {
       <div class="muted" style="font-size:12px">The belief behind it: ${esc(n.claim)}${n.action ? ` · what it tells people to do: ${esc(n.action)}` : ""}</div>
       ${n.crowd ? `<div style="font-size:13px">🎲 ${esc(n.crowd)} <span class="muted" style="font-size:12px">— the players' view; we are testing whether it tells early when a narrative heats up</span></div>` : ""}
       <div class="muted" style="font-size:12px">First seen ${day(n.first_ts)} · last story ${day(n.last_ts)}</div>
+      ${historyHtml(n.history)}
     </section>
 
     <section class="panel">

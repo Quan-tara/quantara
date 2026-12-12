@@ -1645,6 +1645,13 @@ def api_board_narratives():
             n["bets"] = bets.get(n["id"], [])
             if not n["bets"]:
                 n["no_bets"] = why_none(session, n["stories"])
+        try:                                         # 12 Dec 2026: narratives that left the board, their lives kept
+            from engine.narrative_archive import past
+            out["past"] = past(session)
+        except Exception as e:
+            session.rollback()
+            out["past"] = []
+            print(f"⚠️ past narratives: {e}")
         return out
     finally:
         session.close()

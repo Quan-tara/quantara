@@ -1799,6 +1799,12 @@ def api_audit():
         except Exception as e:
             session.rollback()
             out["players_lean"] = {"error": str(e)[:120]}
+        try:
+            from engine.story_articles import listed_report
+            out["listed_stories"] = listed_report(session)
+        except Exception as e:
+            session.rollback()
+            out["listed_stories"] = {"error": str(e)[:120]}
         return out
     finally:
         session.close()

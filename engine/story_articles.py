@@ -22,6 +22,9 @@ from sqlalchemy import Column, Float, Integer, String
 
 from db.database import Base
 
+JUDGE_V = 2                  # 12 Dec 2026: 2 = no brand hint (a word-matched "Post" made the AI call a cereal recall
+                             # "the same story" as a senator's outbreak letter) — older verdicts are read again once
+FT_V = 2                     # the food-trouble check: 2 = delivery apps count, read on the listing headline
 MAX_ITEMS = 60
 CALLS_PER_RUN = 4            # only used while there is a backlog (the first hour after deploy)
 DAILY_CALLS = 500            # shared: listed stories, the top stories of each reading, the food-trouble check
@@ -42,6 +45,11 @@ _state = {"day": None, "calls": 0, "last_error": None, "last_run": None}
 
 def h(title):
     return hashlib.sha1((title or "").strip().lower().encode()).hexdigest()[:12]
+
+
+def ah(title):
+    """A story's main headline as the key of its verdicts — with the prompt version, so a new prompt reads again."""
+    return h(f"v{JUDGE_V}|{title or ''}")
 
 
 def _budget_ok():
@@ -87,6 +95,9 @@ def judge(jobs, ask=None):
     writes the verdicts into each snap["judged"]. → number of headlines read, or None when the AI could not read."""
     work = []
     for sid, snap, company, members in jobs:
+        if snap.get("judged") and snap.get("judged_v") != JUDGE_V:
+            snap["judged"] = {}                       # read with an older prompt: read again
+        snap["judged_v"] = JUDGE_V
         anchor = anchor_of(snap)
         if not anchor:
             continue
@@ -112,7 +123,7 @@ def judge(jobs, ask=None):
             return read or None
         lines = []
         for si, (snap, anchor, company, arts) in enumerate(batch, 1):
-            lines.append(f'Story {si}: "{anchor[:200]}"' + (f" (company: {company})" if company else ""))
+            lines.append(f'Story {si}: "{anchor[:200]}"')
             lines += [f"  {si}.{ai}  {(a.get('title') or '')[:200]}" for ai, a in enumerate(arts, 1)]
         _state["calls"] += 1
         try:
@@ -211,6 +222,7 @@ class FoodCheck(Base):
     company = Column(String(80), nullable=True)
     why     = Column(String(160), nullable=True)
     ts      = Column(Float, nullable=False)
+    v       = Column(Integer, nullable=True)
 
 
 CHECK_TOP = 12              # the biggest stories of each reading are read
@@ -242,18 +254,18 @@ def check_groups(stories, same=None, session=None, ask=None, now=None):
         top = [x for x in sorted(stories, key=lambda x: -(x.get("outlets") or 0)) if len(x.get("_articles") or []) >= 2][:CHECK_TOP]
         if not top:
             return 0
-        anchors = {h(x["title"]) for x in top}
+        anchors = {ah(x["title"]) for x in top}
         known = {}
         for a, t, v in (session.query(StoryMember.anchor, StoryMember.title, StoryMember.same)
                         .filter(StoryMember.anchor.in_(list(anchors)), StoryMember.ts >= now - KEEP_DAYS * 86400).all()):
             known[(a, t)] = v
         work = []
         for x in top:
-            ah = h(x["title"])
+            akey = ah(x["title"]); hh = h(x["title"])
             seen, todo = set(), []
             for art in sorted(x["_articles"], key=lambda a: -(a.get("ts") or 0)):
                 th = h(art.get("title"))
-                if th == ah or th in seen or (ah, th) in known:
+                if th == hh or th in seen or (akey, th) in known:
                     continue
                 seen.add(th)
                 todo.append(art)
@@ -265,7 +277,7 @@ def check_groups(stories, same=None, session=None, ask=None, now=None):
             for _ in range(GROUP_CALLS_RUN):
                 batch, left = [], MAX_ITEMS
                 for x, todo in work:
-                    rest = [a for a in todo if (h(x["title"]), h(a.get("title"))) not in known]
+                    rest = [a for a in todo if (ah(x["title"]), h(a.get("title"))) not in known]
                     if rest and left > 0:
                         batch.append((x, rest[:left]))
                         left -= len(rest[:left])
@@ -273,7 +285,7 @@ def check_groups(stories, same=None, session=None, ask=None, now=None):
                     break
                 lines = []
                 for si, (x, arts) in enumerate(batch, 1):
-                    lines.append(f'Story {si}: "{x["title"][:200]}"' + (f" (company: {x.get('company')})" if x.get("company") else ""))
+                    lines.append(f'Story {si}: "{x["title"][:200]}"')
                     lines += [f"  {si}.{ai}  {(a.get('title') or '')[:200]}" for ai, a in enumerate(arts, 1)]
                 _state["calls"] += 1
                 try:
@@ -285,16 +297,16 @@ def check_groups(stories, same=None, session=None, ask=None, now=None):
                     break
                 yes = {str(v).strip() for v in res["same"]}
                 for si, (x, arts) in enumerate(batch, 1):
-                    ah = h(x["title"])
+                    akey = ah(x["title"]); hh = h(x["title"])
                     for ai, a in enumerate(arts, 1):
                         v = 1 if f"{si}.{ai}" in yes else 0
-                        known[(ah, h(a.get("title")))] = v
-                        session.add(StoryMember(anchor=ah, title=h(a.get("title")), same=v, ts=now))
+                        known[(akey, h(a.get("title")))] = v
+                        session.add(StoryMember(anchor=akey, title=h(a.get("title")), same=v, ts=now))
                 session.commit()
         loose = []
         for x in top:
-            ah = h(x["title"])
-            keep = [a for a in x["_articles"] if h(a.get("title")) == ah or known.get((ah, h(a.get("title")))) != 0]
+            akey = ah(x["title"]); hh = h(x["title"])
+            keep = [a for a in x["_articles"] if h(a.get("title")) == hh or known.get((akey, h(a.get("title")))) != 0]
             kid = {id(a) for a in keep}
             out = [a for a in x["_articles"] if id(a) not in kid]
             if out and keep:
@@ -323,7 +335,9 @@ def check_groups(stories, same=None, session=None, ask=None, now=None):
 # ───────────────────────────── before a story is listed: is it food & drink trouble at all? ─────────────────────────────
 _FT_PROMPT = """News stories, each with its main headline and a few more of its headlines. For each: is it a story of TROUBLE for a
 US FOOD OR DRINK company — a recall, contamination, a lawsuit or fine, a boycott or backlash, complaints, a price people are
-angry about, closures, workers treated badly? And which food or drink company is it about?
+angry about, closures, workers treated badly, a data breach or outage at the company? And which food or drink company is it
+about? Food and drink companies include makers, restaurants, grocers and food-delivery apps (DoorDash, Uber Eats, Instacart,
+Grubhub).
 
 NOT food & drink trouble: a car, a phone, an app or social network, a train or subway system, a kitchen appliance, a celebrity
 or crime story that only mentions a brand; good news (analysts raise targets, sales grow, a product people like); an odd
@@ -343,7 +357,7 @@ def food_trouble(session, s, ask=None, now=None):
     now = now or time.time()
     _tables(session)
     row = session.get(FoodCheck, str(s.get("sid"))[:16])
-    if row is not None:
+    if row is not None and row.v == FT_V:
         return {"ok": bool(row.ok), "company": row.company, "why": row.why}
     if now - _ft_run["ts"] > 600:
         _ft_run.update(ts=now, n=0)
@@ -354,7 +368,7 @@ def food_trouble(session, s, ask=None, now=None):
     if not res:
         return None
     v = res[0]
-    session.add(FoodCheck(sid=str(s.get("sid"))[:16], ok=1 if v["ok"] else 0, company=v["company"], why=v["why"], ts=now))
+    session.merge(FoodCheck(sid=str(s.get("sid"))[:16], ok=1 if v["ok"] else 0, company=v["company"], why=v["why"], ts=now, v=FT_V))
     session.commit()
     return v
 
@@ -398,9 +412,12 @@ def retire_not_food(session, now=None, ask=None):
     todo = []
     for n in session.query(Narrative).filter(Narrative.status == "LISTED").all():
         snap = json.loads(n.snapshot or "{}")
-        if snap.get("origin") == "bluesky" or session.get(FoodCheck, n.sid) is not None:
+        row = session.get(FoodCheck, n.sid)
+        if snap.get("origin") == "bluesky" or (row is not None and row.v == FT_V):
             continue
-        heads = [snap.get("listed_title") or n.title] + [a.get("title") for a in (snap.get("articles") or [])[:3]]
+        # the listing headline, and only articles the AI read as this very story (never the ones about something else)
+        ok_arts = [a.get("title") for a in (snap.get("articles") or []) if on_topic(snap, a.get("title")) and a.get("title")]
+        heads = [snap.get("listed_title") or n.title] + [t for t in ok_arts if t != snap.get("listed_title")][:3]
         todo.append((n, heads))
     if not todo or not _budget_ok():
         return 0
@@ -411,7 +428,7 @@ def retire_not_food(session, now=None, ask=None):
     closed = 0
     from engine.story_listing import _settle
     for (n, _hs), v in zip(todo, res):
-        session.add(FoodCheck(sid=n.sid, ok=1 if v["ok"] else 0, company=v["company"], why=v["why"], ts=now))
+        session.merge(FoodCheck(sid=n.sid, ok=1 if v["ok"] else 0, company=v["company"], why=v["why"], ts=now, v=FT_V))
         snap = json.loads(n.snapshot or "{}")
         if not v["ok"]:
             n.status, n.closed_at = "DELISTED", now
@@ -428,6 +445,39 @@ def retire_not_food(session, now=None, ask=None):
     session.commit()
     if closed:
         print(f"🧹 {closed} listed stor{'y' if closed == 1 else 'ies'} not about food & drink trouble closed, stakes returned")
+    return closed
+
+
+def retire_inflated(session, now=None):
+    """Bets listed before the articles were read (12 Dec 2026): their start — and so their target — counted articles about
+    other events. Once every article of the story is read, count again what was really there at listing; if the start was
+    clearly inflated (3+ outlets and more than a quarter too many), the bet is closed and every stake returned: the target
+    cannot be fair. → how many were closed."""
+    from db.models import Narrative
+    from engine.network import independent_outlets
+    from engine.story_listing import _settle
+    now = now or time.time()
+    closed = 0
+    for n in session.query(Narrative).filter(Narrative.status == "LISTED").all():
+        snap = json.loads(n.snapshot or "{}")
+        b = snap.get("bet") or {}
+        if b.get("kind") != "tip" or b.get("tipped") or b.get("escalated_from") or not snap.get("judged") or \
+                snap.get("pending") or snap.get("judged_v") != JUDGE_V or \
+                snap.get("origin") in ("social", "bluesky", "escalated"):
+            continue
+        start = int(b.get("start") or 0)
+        at_listing = [a for a in (snap.get("articles") or []) if (a.get("ts") or 0) <= (n.listed_at or now)]
+        real = len(independent_outlets(at_listing))
+        if start - real >= 3 and real < 0.75 * start:
+            n.status, n.closed_at = "DELISTED", now
+            snap["delisted"] = {"at": now, "why": f"its start ({start} outlets) counted articles about other events — only "
+                                                  f"{real} were about this story, so the target was not fair; stakes returned"}
+            n.snapshot = json.dumps(snap)
+            _settle(session, n.sid, refund=True)
+            closed += 1
+    if closed:
+        session.commit()
+        print(f"🧹 {closed} bet(s) set on inflated counts closed, stakes returned")
     return closed
 
 

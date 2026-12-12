@@ -124,6 +124,8 @@ def judge(prompt, max_tokens=400):
     if not key:
         return None
     from engine.narratives import parse_json
+    if _state.get("rest_until", 0) > time.time():
+        return None                                  # rate-limited a moment ago: resting
     json_mode, extra, blanks, refreshed = True, 0, 0, False
     txt, m = "", None
     for attempt in range(6):
@@ -147,6 +149,8 @@ def judge(prompt, max_tokens=400):
         if r.status_code == 400 and json_mode and "json" in low:
             json_mode = False                            # Groq's JSON mode refused the answer: ask again without it
             continue
+        if r.status_code == 429:                 # 12 Dec 2026: rate-limited — rest 10 minutes instead of asking again
+            _state["rest_until"] = time.time() + 600
         if r.status_code != 200:
             _state["last_error"] = f"groq HTTP {r.status_code} ({m}): {r.text[:120]}"
             return None

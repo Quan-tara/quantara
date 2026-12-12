@@ -31,7 +31,7 @@ MAX_ARTICLES     = 200     # 12 Dec 2026: outlets are counted from the kept (AI-
 
 
 _KEEP = ("bet", "short_title", "title_by", "title_v", "delisted", "merged_into", "lead_brand",
-         "origin", "follows", "escalated_from", "escalated_to", "listed_title", "judged", "pending")
+         "origin", "follows", "escalated_from", "escalated_to", "listed_title", "judged", "pending", "judged_v")
 
 
 def _lead_brand(title):
@@ -531,6 +531,7 @@ def update_listings(stories, session, now=None, arena="food"):
                  "listed_title": s["title"]}            # the topic this story was listed on — kept for its life
         if clean:
             snap0["judged"] = clean["judged"]
+            snap0["judged_v"] = SA.JUDGE_V
             from engine import story_articles as SA
             SA.apply(snap0)
         if ai_co:
@@ -588,6 +589,12 @@ def update_listings(stories, session, now=None, arena="food"):
         except Exception as e:
             session.rollback()
             print(f"⚠️ not-food story retire error: {e}")
+        try:                                      # 12 Dec 2026: bets whose start counted unrelated articles
+            from engine.story_articles import retire_inflated
+            retire_inflated(session, now)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ inflated bet retire error: {e}")
 
     if rules.get("bet") == "tip":
         try:                                      # phase 2: timelines + company responses (recorded only)

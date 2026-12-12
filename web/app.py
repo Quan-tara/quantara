@@ -98,6 +98,7 @@ async def startup_event():
             "ALTER TABLE attention_items ADD COLUMN IF NOT EXISTS v INTEGER",
             "ALTER TABLE narrative_bets ADD COLUMN IF NOT EXISTS chance_open FLOAT",
             "ALTER TABLE food_checks ADD COLUMN IF NOT EXISTS v INTEGER",
+            "ALTER TABLE story_posts ADD COLUMN IF NOT EXISTS v INTEGER",
         ]
         for _sql in _migrations:
             try:

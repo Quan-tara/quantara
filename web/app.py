@@ -96,6 +96,7 @@ async def startup_event():
             "ALTER TABLE brand_asks ADD COLUMN IF NOT EXISTS about VARCHAR(10)",
             "ALTER TABLE brand_asks ADD COLUMN IF NOT EXISTS v INTEGER",
             "ALTER TABLE attention_items ADD COLUMN IF NOT EXISTS v INTEGER",
+            "ALTER TABLE narrative_bets ADD COLUMN IF NOT EXISTS chance_open FLOAT",
         ]
         for _sql in _migrations:
             try:
@@ -1800,12 +1801,29 @@ def api_audit():
             session.rollback()
             out["players_lean"] = {"error": str(e)[:120]}
         try:
+            from engine.predict_test import report as predict_report
+            out["does_it_predict"] = predict_report(session)
+        except Exception as e:
+            session.rollback()
+            out["does_it_predict"] = {"error": str(e)[:120]}
+        try:
             from engine.story_articles import listed_report
             out["listed_stories"] = listed_report(session)
         except Exception as e:
             session.rollback()
             out["listed_stories"] = {"error": str(e)[:120]}
         return out
+    finally:
+        session.close()
+
+
+@app.get("/api/predict-test")
+def api_predict_test():
+    """Does it predict? (engine/predict_test — recorded only)"""
+    from engine.predict_test import report
+    session = SessionLocal()
+    try:
+        return report(session)
     finally:
         session.close()
 

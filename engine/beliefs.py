@@ -42,8 +42,11 @@ BATCH = 20
 DAILY_CALLS = 150     # 6 Dec 2026: was 40 — re-reading every story after a prompt change ran out of calls mid-evening
 MAX_CALLS_PER_RUN = 3
 LIVE_DAYS = 30
-PROMPT_V = 5          # 3 = extracted + assigned by meaning (6 Dec 2026); 4 = + stance: spreads or corrects the belief;
+PROMPT_V = 6          # 3 = extracted + assigned by meaning (6 Dec 2026); 4 = + stance: spreads or corrects the belief;
                       # 5 = + is it about the US at all (an English-language Turkish story about bag fees sat in a narrative)
+                      # 6 = + is it about food & drink at all (Spotify, sports betting and the Fed had narratives), and the
+                      #     food or drink company it is about, read by the AI (12 Dec 2026: word matching tagged a senator's
+                      #     letter "Post", a wine bar "Nestlé", and "House", "Drugstore" as brands)
 REREAD_BATCHES_RUN = 3   # older stories read again per run (each batch one AI call, within the day's budget)
 REREAD_DAYS = 45      # stories read with an older prompt in this window are read once more with the current one
 REREAD_KEEP = 10      # …only while at least this many of the day's AI calls are left for new stories
@@ -114,6 +117,13 @@ For each headline:
 - us: true if the story is about the United States — a US company, US shoppers, a US place, US prices or US rules; false if
   it is about another country (Turkey, the UK, Finland, India…), even when written in English. A story with us false carries
   no narrative.
+- food: true if the story is about food or drink — a food, drink, grocery, restaurant or food-delivery company, food
+  prices, food safety, food workers, farming that feeds people, or rules on what people eat and drink; false for anything
+  else (music, tech, sports, health care, drinking water, interest rates, politics with no food in it…). A story with food
+  false carries no narrative.
+- brand: the food or drink company or brand the story is about, in its short common name ("Roscoe's", "McDonald's",
+  "Uncrustables"), or null if the story is not about one company. Never a news outlet, a place, a person, a government body or
+  a word that only looks like a brand.
 - carries: false for store hours, recipes, deals, menu news, plain business news, and ROUTINE recall or outbreak notices that only
   report a product, a pathogen or an allergen. A recall or outbreak carries a narrative only when the headline frames a belief about
   who is to blame or what it says about the system (e.g. "regulators let unsafe meat through", "big brands hide problems").
@@ -127,7 +137,16 @@ For each headline:
   variant: the new twist this headline adds (max 10 words), or "".
   stance: "spreads" if the headline tells or supports the belief; "corrects" if it debunks, fact-checks, disproves or denies it
           (then belief is the claim being corrected, written as its believers retell it — NOT "people spread false claims").
-Answer JSON only: {{"items": [{{"id": 1, "us": true, "carries": true, "belief": "", "name": "", "action": "", "family": "", "variant": "", "stance": "spreads"}}, {{"id": 2, "us": true, "carries": false}}, {{"id": 3, "us": false, "carries": false}}]}}"""
+Answer JSON only: {{"items": [{{"id": 1, "us": true, "food": true, "brand": "Wendy's", "carries": true, "belief": "", "name": "", "action": "", "family": "", "variant": "", "stance": "spreads"}}, {{"id": 2, "us": true, "food": true, "brand": null, "carries": false}}, {{"id": 3, "us": false, "food": true, "brand": null, "carries": false}}]}}"""
+
+
+def _brand_of(x, fallback=None):
+    """The AI's brand for the story (None when it says none); the old guess only when the AI gave no answer at all."""
+    if "brand" not in x:
+        return fallback
+    b = x.get("brand")
+    b = str(b).strip().replace("’", "'")[:80] if b else ""
+    return None if not b or b.lower() in ("null", "none", "n/a") else b
 
 
 HISTORY_DAYS = 14         # stories of the past readings that were never read (or were lost) are read too
@@ -200,13 +219,6 @@ def record(session, rows, now=None, ask=None):
     seen = {s for (s,) in session.query(BeliefLink.sid).filter(BeliefLink.sid.in_(list(uniq))).all()}
     # listed stories first (players see them), then the heaviest index stories
     todo = sorted([r for s, r in uniq.items() if s not in seen], key=lambda r: (not r.get("listed"), -(r.get("weighted") or 0)))
-    try:                                         # many rows carry no brand: take it from the headline
-        from engine.everyday import brand_in
-        for r in todo:
-            if not r.get("company"):
-                r["company"] = brand_in([r["title"]]) or None
-    except Exception:
-        pass
     if not todo:
         try:
             assign(session, now)
@@ -232,10 +244,10 @@ def record(session, rows, now=None, ask=None):
         batch = todo[k * BATCH:(k + 1) * BATCH]
         if not batch or _budget(now) <= 0:
             break
-        prompt = _PROMPT.format(heads="\n".join(f'{i + 1}. [{r.get("company") or "?"}] {r["title"][:200]}' for i, r in enumerate(batch)))
+        prompt = _PROMPT.format(heads="\n".join(f'{i + 1}. {r["title"][:200]}' for i, r in enumerate(batch)))
         _calls["n"] += 1
         try:
-            res = ask(prompt, max_tokens=150 + 90 * len(batch))
+            res = ask(prompt, max_tokens=150 + 120 * len(batch))
         except Exception:
             res = None
         items = {}
@@ -253,7 +265,7 @@ def record(session, rows, now=None, ask=None):
             ext = _extract_of(x, FAMILIES)
             belief = json.loads(ext)["belief"] if ext else ""
             session.add(BeliefLink(sid=str(r["sid"])[:16], belief_id=None, ts=float(r.get("ts") or now),
-                                   brand=(r.get("company") or "").replace("’", "'")[:80] or None, title=r["title"][:240],
+                                   brand=_brand_of(x, (r.get("company") or "").replace("’", "'")[:80] or None), title=r["title"][:240],
                                    weight=round(float(r.get("weighted") or 0), 2),
                                    variant=(str(x.get("variant") or "").strip()[:140] or None) if belief else None,
                                    v=PROMPT_V, extract=ext, assigned=None if ext else 1, url=(r.get("url") or "")[:400] or None,
@@ -291,6 +303,8 @@ def _extract_of(x, families):
     """The AI's item → the stored extract (JSON) or None when the headline carries no belief."""
     if x.get("us") is False:
         return None                                   # not about the US: no narrative here
+    if x.get("food") is False:
+        return None                                   # not about food & drink: no narrative here
     belief = str(x.get("belief") or "").strip()[:240] if x.get("carries") else ""
     if not belief:
         return None
@@ -344,8 +358,8 @@ def reread(session, now=None, ask=None):
             break
         _calls["n"] += 1
         try:
-            res = ask(_PROMPT.format(heads="\n".join(f'{i + 1}. [{l.brand or "?"}] {(l.title or "")[:200]}' for i, l in enumerate(batch))),
-                      max_tokens=150 + 100 * len(batch))
+            res = ask(_PROMPT.format(heads="\n".join(f'{i + 1}. {(l.title or "")[:200]}' for i, l in enumerate(batch))),
+                      max_tokens=150 + 120 * len(batch))
         except Exception:
             res = None
         items = {}
@@ -369,8 +383,9 @@ def reread(session, now=None, ask=None):
             read += 1
             old_v, l.v = l.v, PROMPT_V
             l.us = 0 if x.get("us") is False else 1
+            l.brand = _brand_of(x, l.brand)
             ext = _extract_of(x, FAMILIES)
-            if not l.us:                                     # another country: out of every narrative
+            if not l.us or x.get("food") is False:           # another country, or not food & drink: out of every narrative
                 if l.belief_id is not None or l.extract:
                     foreign += 1
                 l.extract, l.belief_id, l.assigned, l.sim = None, None, 1, None
@@ -388,7 +403,7 @@ def reread(session, now=None, ask=None):
                 changed += 1
         session.commit()
     if foreign:
-        print(f"💭 narratives: {foreign} stor{'y' if foreign == 1 else 'ies'} about another country taken out")
+        print(f"💭 narratives: {foreign} stor{'y' if foreign == 1 else 'ies'} about another country or not about food taken out")
     if moved:
         print(f"💭 narratives: {moved} stor{'y' if moved == 1 else 'ies'} turned out to correct a belief, not spread it")
     if changed:
@@ -655,13 +670,9 @@ def _summary(session, b, now, links=None):
     links = _dedupe(links)
     d3 = sum(1 for l in links if l.ts >= now - 3 * 86400)
     p3 = sum(1 for l in links if now - 6 * 86400 <= l.ts < now - 3 * 86400)
-    try:
-        from engine.everyday import brand_in
-    except Exception:
-        brand_in = lambda ts: None
     order, spell, brandless = [], {}, 0
     for l in links:
-        bn = (l.brand or brand_in([l.title or ""]) or "").replace("’", "'").strip()   # older readings stored no brand
+        bn = (l.brand or "").replace("’", "'").strip()      # the brand the AI read from the story (prompt 6), or none
         if not bn:
             brandless += 1
             continue

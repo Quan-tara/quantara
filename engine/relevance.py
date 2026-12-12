@@ -20,14 +20,19 @@ DAILY_CALLS = 600            # 12 Dec 2026: more posts reach the gate now (talk 
 
 _PROMPT = """A news story: "{title}" (company: {company}).
 
-Below are social media posts / video titles that mention the company. Which of them are about THIS story — they
-react to, share or discuss the same event or claim? Be strict: a post that only names the company, or shares a
-common word with the headline (employees, never, price…), but is about something else is NOT about this story.
+Below are social media posts / video titles. Which of them are about THIS story — they react to, share or discuss this
+very event: what happened, its numbers, the people in it, or the company's answer to it?
+
+Be strict. NOT about this story:
+- a post that only names the company, or gives an opinion of it in general ("X lost me as a customer", "looking at you X");
+- a post about something else the company did, or about the same kind of thing at another company;
+- a post that only shares a word or a topic with the headline.
 When unsure, leave it out.
 
 {items}
 
-Answer JSON only: {{"about": [numbers of the items that are about this story]}}"""
+For every post you keep, say in a few words what in the post points to this event.
+Answer JSON only: {{"about": [{{"n": <number>, "what": "<what in the post points to this event>"}}]}}"""
 
 _cache = {}                                   # (sid, text hash) → True / False
 _state = {"day": None, "calls": 0, "last_error": None}
@@ -59,23 +64,34 @@ def about_story(sid, title, company, texts, ask=None):
         items = "\n".join(f"{n + 1}. {texts[i].replace(chr(10), ' ')[:240]}" for n, i in enumerate(todo))
         _state["calls"] += 1
         try:
-            res = ask(_PROMPT.format(title=(title or "")[:200], company=company or "", items=items), max_tokens=120)
+            res = ask(_PROMPT.format(title=(title or "")[:200], company=company or "", items=items), max_tokens=60 + 30 * len(todo))
         except Exception as e:
             res, _state["last_error"] = None, str(e)[:120]
         if not isinstance(res, dict) or not isinstance(res.get("about"), list):
             _state["last_error"] = _state["last_error"] or "AI not available"
             return None
-        yes = set()
-        for x in res["about"]:
-            try:
-                yes.add(int(x))
-            except (TypeError, ValueError):
-                pass
+        yes = _kept(res["about"])
         for n, i in enumerate(todo):
             _cache[keys[i]] = (n + 1) in yes
     if any(k not in _cache for k in keys):    # more than MAX_ITEMS new ones: the rest waits for the next round
         return [_cache.get(k, False) for k in keys]
     return [_cache[k] for k in keys]
+
+
+def _kept(about):
+    """The posts the AI kept: each with a reason that points to the event (12 Dec 2026: a bare number list was too lenient —
+    a second model agreed with only 41% of the posts kept). A plain number still counts for the belief gate's old format."""
+    yes = set()
+    for x in about:
+        try:
+            if isinstance(x, dict):
+                if str(x.get("what") or "").strip():
+                    yes.add(int(x.get("n")))
+            else:
+                yes.add(int(x))
+        except (TypeError, ValueError):
+            pass
+    return yes
 
 
 def status():

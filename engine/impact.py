@@ -147,7 +147,7 @@ def read_history(session, now=None, ask=None):
             from engine.narratives import ask_json as ask
         _hist_calls["n"] += 1
         try:
-            res = ask(_PROMPT.format(heads="\n".join(heads)), max_tokens=150 + 90 * len(batch))
+            res = ask(_PROMPT.format(heads="\n".join(heads)), max_tokens=150 + 120 * len(batch))
         except Exception:
             res = None
         items = {}

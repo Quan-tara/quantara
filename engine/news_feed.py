@@ -241,6 +241,9 @@ def ready(session=None):
     return SM.current(session, "news") is not None
 
 
+MAX_ARTICLES = 2000           # every-article headlines handed to the arena's grouping, at most
+
+
 def articles(session, now=None, hours=None):
     """The kept headlines of the last ARTICLE_WINDOW_H hours as arena articles (with their meaning vector)."""
     from engine import narrative_index as ni, stream as ST
@@ -269,7 +272,10 @@ def articles(session, now=None, hours=None):
         out.append({"title": r.text, "source": r.source or "Unknown", "url": r.url or "", "ts": r.ts, "region": r.region or "US",
                     "tokens": pr["tokens"](r.text), "hazards": pr["kinds"](text), "categories": pr["categories"](text),
                     "severity": pr["severity"](text), "negativity": ni._negativity(text), "spread": ni._has_any(text, ni.SPREAD_TERMS),
-                    "raw_title": r.text, "vec": ST.unpack(r.vec), "trouble": None if t != t else float(t), "origin": r.origin})
+                    "raw_title": r.text, "vec": ST.unpack(r.vec), "trouble": None if t != t else float(t), "origin": r.origin,
+                    "food": float(f)})
+    if len(out) > MAX_ARTICLES:                 # 12 Dec 2026: the surest food news only — grouping must finish in minutes
+        out = sorted(out, key=lambda a: -a["food"])[:MAX_ARTICLES]
     return out
 
 

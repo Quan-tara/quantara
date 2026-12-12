@@ -35,6 +35,8 @@ MIN_SEEDS = 100
 MIN_RANDOM = 500
 TARGET_RECALL = 0.95
 MAX_KEEP_DAY = 15000
+MAX_NEWS_DAY = 1000         # 12 Dec 2026: news kept per day at most. With 42 food examples the 95%-recall line fell to 0.196
+                            # and kept almost every headline (precision 6.5%) — 12,288 articles stalled the collector
 AUDIT_PER_BAND = 25
 W_SOURCE = {"ai": 1.0, "seed": 0.5, "random": 0.33}
 
@@ -357,8 +359,11 @@ def train(session, now=None, force=False, domain="post"):
     import numpy as np
     from engine import stream as ST
     now = now or time.time()
-    last = _dom(session.query(StreamModelRow.ts), StreamModelRow.domain, domain).order_by(StreamModelRow.ts.desc()).first()
-    if not force and last and now - last[0] < TRAIN_EVERY_H * 3600:
+    last = _dom(session.query(StreamModelRow.ts, StreamModelRow.info), StreamModelRow.domain, domain) \
+        .order_by(StreamModelRow.ts.desc()).first()
+    # a news model trained before the daily ceiling existed is trained again at once (12 Dec 2026)
+    stale = domain == "news" and last is not None and "news_ceiling" not in (last[1] or "")
+    if not force and not stale and last and now - last[0] < TRAIN_EVERY_H * 3600:
         return None
     rows = _dom(session.query(StreamLabel), StreamLabel.domain, domain).all()
     n_ai_neg = sum(1 for r in rows if r.source == "ai" and r.food == 0)
@@ -405,9 +410,29 @@ def train(session, now=None, force=False, domain="post"):
             while thr < 0.99 and (wts * (sr >= thr)).sum() / max(wts.sum(), 1e-9) * per_day > MAX_KEEP_DAY:
                 thr += 0.01
                 limited = True
+    if domain == "news":                        # the same ceiling for headlines: never more than MAX_NEWS_DAY a day
+        try:
+            from engine.news_feed import NewsItem
+            rows_n = (session.query(NewsItem.vec).filter(NewsItem.vec.isnot(None), NewsItem.ts >= now - 3 * 86400)
+                      .order_by(NewsItem.ts.desc()).limit(9000).all())
+            if rows_n:
+                Xn = np.vstack([ST.unpack(r[0]) for r in rows_n]).astype(np.float32)
+                sn = 1.0 / (1.0 + np.exp(-(Xn @ food[:-1] + food[-1])))
+                while thr < 0.99 and (sn >= thr).sum() / 3.0 > MAX_NEWS_DAY:
+                    thr += 0.01
+                    limited = True
+                if limited and oof is not None:
+                    sel = oof[base] >= thr
+                    rec = float((oof[base & (y == 1)] >= thr).mean())
+                    prec = float(y[base][sel].mean()) if sel.any() else None
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ news ceiling: {e}")
     info = {"labels": {"ai": len(ai), "ai_food": sum(1 for r in ai if r.food), "seed": seeds_n, "random": rand_n},
             "cv_recall": None if rec is None else round(rec, 3), "cv_precision": None if prec is None else round(prec, 3),
             "trouble_reading": trouble is not None, "limited_by_storage": limited}
+    if domain == "news":
+        info["news_ceiling"] = MAX_NEWS_DAY
     session.add(StreamModelRow(ts=now, weights=json.dumps({"food": [float(x) for x in food],
                                                            "trouble": [float(x) for x in trouble] if trouble is not None else None}),
                                threshold=round(thr, 4), info=json.dumps(info), domain=None if domain == "post" else domain))

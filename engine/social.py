@@ -148,6 +148,30 @@ def _check(session, sid, titles, company, check=True, ask=None, pool=None, gate=
     return rec
 
 
+def watched_stories(session):
+    """[(sid, headline, company, listed)] — the listed stories (their listing headline: the topic they were listed on)
+    and the strongest unlisted candidates. The Bluesky checks run on these, and the stream keeps every post close in
+    meaning to one of them, food-sounding or not (12 Dec 2026: a DoorDash data breach is not "food", so its talk was
+    thrown away before anyone looked)."""
+    out = []
+    for n in session.query(Narrative).filter(Narrative.status == "LISTED").all():
+        snap = json.loads(n.snapshot or "{}")
+        out.append((n.sid, snap.get("listed_title") or n.title, snap.get("company") or snap.get("lead_brand"), True))
+    import sqlalchemy as sa
+    try:
+        row = session.execute(sa.text("SELECT story_index FROM arena_readings WHERE arena = 'everyday' "
+                                      "ORDER BY ts DESC LIMIT 1")).fetchone()
+    except Exception:
+        session.rollback()
+        row = None
+    if row:
+        have = {x[0] for x in out}
+        cands = sorted([x for x in json.loads(row[0]) or [] if not x.get("listed") and x.get("sid") not in have],
+                       key=lambda x: x.get("score") or 0, reverse=True)[:CANDIDATES_PER_RUN]
+        out += [(x["sid"], x["title"], x.get("company"), False) for x in cands]
+    return out
+
+
 def run_social_checks():
     """Listed stories every LISTED_EVERY_MIN, the strongest unlisted candidates every CANDIDATE_EVERY_MIN — from the
     stream (engine/stream). Needs no Bluesky login for the matching; the login only adds likes and reposts."""
@@ -157,20 +181,8 @@ def run_social_checks():
         last = {}
         for r in session.query(SocialSignal).filter(SocialSignal.source == "bluesky", SocialSignal.ts >= now - 3 * 3600).all():
             last[r.sid] = max(last.get(r.sid, 0), r.ts)
-        jobs = []
-        for n in session.query(Narrative).filter(Narrative.status == "LISTED").all():
-            if now - last.get(n.sid, 0) >= LISTED_EVERY_MIN * 60:
-                snap = json.loads(n.snapshot or "{}")
-                jobs.append((n.sid, [snap.get("listed_title") or n.title], snap.get("company") or snap.get("lead_brand")))
-        import sqlalchemy as sa
-        row = session.execute(sa.text("SELECT story_index FROM arena_readings WHERE arena = 'everyday' "
-                                      "ORDER BY ts DESC LIMIT 1")).fetchone()
-        if row:
-            cands = sorted([x for x in json.loads(row[0]) or [] if not x.get("listed")],
-                           key=lambda x: x.get("score") or 0, reverse=True)[:CANDIDATES_PER_RUN]
-            for x in cands:
-                if now - last.get(x["sid"], 0) >= CANDIDATE_EVERY_MIN * 60:
-                    jobs.append((x["sid"], [x["title"]], x.get("company")))
+        jobs = [(sid, [title], company) for sid, title, company, listed in watched_stories(session)
+                if now - last.get(sid, 0) >= (LISTED_EVERY_MIN if listed else CANDIDATE_EVERY_MIN) * 60]
         if not jobs:
             return
         from engine.stream_match import recent

@@ -16,7 +16,7 @@ import hashlib
 import time
 
 MAX_ITEMS = 30
-DAILY_CALLS = 400
+DAILY_CALLS = 600            # 12 Dec 2026: more posts reach the gate now (talk that isn't food-sounding)
 
 _PROMPT = """A news story: "{title}" (company: {company}).
 

@@ -49,6 +49,10 @@ SAMPLE_CAP = {"kept": 15, "near": 15, "low": 15, "far": 15, "none": 60}
 SAMPLE_DAYS = 3
 MIN_CHARS = 15
 QUEUE_MAX = 20000          # posts waiting to be read by the model; above this the oldest are dropped (and counted)
+# 12 Dec 2026: posts close in meaning to a watched story (listed stories and the strongest candidates) are kept too,
+# food-sounding or not — "talked about beyond the news" was blind to anything the food reading turned down.
+WATCH_EVERY_S = 300        # how often the list of watched stories is re-read
+STORY_KEEP_CAP_H = 3000    # at most this many such posts an hour (a guard; the story gate reads them afterwards)
 
 
 class StreamPost(Base):
@@ -160,7 +164,7 @@ def band(score, thr):
 
 # ───────────────────────────── reading the stream ─────────────────────────────
 _run = {"thread": None, "worker": None, "q": None, "stop": False, "connected_since": None, "last_msg": None,
-        "seen": 0, "english": 0, "kept": 0, "dropped": 0, "error": None, "host": None, "cursor": None}
+        "seen": 0, "english": 0, "kept": 0, "for_stories": 0, "dropped": 0, "error": None, "host": None, "cursor": None}
 
 
 def post_of(ev):
@@ -182,6 +186,11 @@ def post_of(ev):
             1 if r.get("reply") else 0)
 
 
+def _named(text_l, brand_l):
+    import re
+    return bool(brand_l) and re.search(r"(?<![\w])" + re.escape(brand_l) + r"(?![\w])", text_l) is not None
+
+
 class Reader:
     """Scores batches of posts and writes them. Separate from the socket so tests can feed it directly."""
 
@@ -192,6 +201,50 @@ class Reader:
         self.buf = []
         self.hour = {}
         self.sampled = {}
+        self.watch = {"ts": 0.0, "M": None, "brands": [], "line": None, "slack": 0.0}
+        self.story_kept = {}
+
+    def watched(self, now):
+        """(meaning matrix of the watched stories' headlines, their brands, the lowest line the story matcher can
+        send to its gate) — re-read every WATCH_EVERY_S."""
+        if now - self.watch["ts"] < WATCH_EVERY_S:
+            return self.watch
+        self.watch["ts"] = now
+        s = self.sf()
+        try:
+            from engine.social import watched_stories
+            from engine import stream_match as SX
+            rows = [(t, c) for _, t, c, _ in watched_stories(s) if t]
+            thr, _ = SX.threshold(s, "story", now)
+            self.watch.update(M=encode([t for t, _ in rows]) if rows else None,
+                              brands=[(c or "").lower().replace("’", "'") for _, c in rows],
+                              line=thr - SX.EXPLORE_BELOW, slack=SX.BRAND_SLACK)
+        except Exception as e:
+            s.rollback()
+            print(f"⚠️ stream watch list: {e}")
+        finally:
+            s.close()
+        return self.watch
+
+    def near_story(self, vecs, texts, now):
+        """→ set of row numbers whose post is close enough to a watched story for the story matcher to look at it."""
+        w = self.watched(now)
+        if w["M"] is None or not len(w["M"]):
+            return set()
+        S = vecs @ w["M"].T
+        out = set()
+        for i, t in enumerate(texts):
+            row = S[i]
+            if float(row.max()) >= w["line"]:
+                out.add(i)
+                continue
+            tl = None
+            for j in (row >= w["line"] - w["slack"]).nonzero()[0]:
+                tl = tl if tl is not None else t.lower().replace("’", "'")
+                if _named(tl, w["brands"][j]):
+                    out.add(i)
+                    break
+        return out
 
     def add(self, item):
         self.buf.append(item)
@@ -208,7 +261,12 @@ class Reader:
         model = SM.current()
         scores = model.score(vecs) if model else None
         thr = model.threshold if model else None
-        kept = 0
+        kept = for_stories = 0
+        try:
+            near = self.near_story(vecs, [x[3] for x in items], now)
+        except Exception as e:
+            near = set()
+            print(f"⚠️ stream story match: {e}")
         s = self.sf()
         try:
             uris = [x[0] for x in items]
@@ -226,6 +284,13 @@ class Reader:
                     have.add(uri)
                     kept += 1
                     hs["kept"] += 1
+                elif i in near and uri not in have and self.story_kept.get(h, 0) < STORY_KEEP_CAP_H:
+                    # kept for the story matcher only: matched=1, so the narrative matcher (food beliefs) skips it
+                    s.add(StreamPost(uri=uri, did=did, ts=ts, text=text, food=round(f, 4) if f is not None else 0.0,
+                                     trouble=None if t is None else round(t, 4), vec=pack(vecs[i]), reply=reply, matched=1))
+                    have.add(uri)
+                    self.story_kept[h] = self.story_kept.get(h, 0) + 1
+                    for_stories += 1
                 if self.sampled.get((h, b), 0) < SAMPLE_CAP[b] and random.random() < SAMPLE_P[b]:
                     self.sampled[(h, b)] = self.sampled.get((h, b), 0) + 1
                     s.add(StreamSample(ts=ts, uri=uri, text=text, food=None if f is None else round(f, 4),
@@ -239,6 +304,9 @@ class Reader:
         finally:
             s.close()
         _run["kept"] += kept
+        _run["for_stories"] += for_stories
+        for h in [k for k in self.story_kept if k < int(now // 3600) - 2]:
+            del self.story_kept[h]
         return kept
 
     def _hours(self, s):
@@ -401,6 +469,7 @@ def status(session, now=None):
             "last_24h": {"hours_with_data": len(rows), "connected_minutes": round(sum(r.seconds or 0 for r in rows) / 60),
                          "posts": sum(r.posts or 0 for r in rows), "english": sum(r.english or 0 for r in rows),
                          "kept": sum(r.kept or 0 for r in rows), "dropped": sum(r.dropped or 0 for r in rows)},
+            "kept_for_stories_since_start": _run["for_stories"],
             "model": MODEL, "model_error": _ENC["error"],
             "never_matched_2d": session.query(StreamPost).filter(StreamPost.matched.is_(None),
                                                                   StreamPost.ts < now - 2 * 86400).count(),

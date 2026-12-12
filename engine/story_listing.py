@@ -27,11 +27,11 @@ LIST_SCORE       = 30.0
 LIST_MIN_OUTLETS = 4
 LIST_WINDOW_H    = 48          # 2 days: quicker answers, more reasons to come back
 BACKFILL_H       = 72      # history copied from earlier readings when a story lists
-MAX_ARTICLES     = 60
+MAX_ARTICLES     = 200     # 12 Dec 2026: outlets are counted from the kept (AI-read) articles only
 
 
 _KEEP = ("bet", "short_title", "title_by", "title_v", "delisted", "merged_into", "lead_brand",
-         "origin", "follows", "escalated_from", "escalated_to", "listed_title")
+         "origin", "follows", "escalated_from", "escalated_to", "listed_title", "judged", "pending")
 
 
 def _lead_brand(title):
@@ -302,14 +302,31 @@ def update_listings(stories, session, now=None, arena="food"):
             _settle(session, n.sid, refund=True)
             print(f"🔗 Story merged  {n.sid} → {into['sid']}  {n.title[:60]}")
 
-    # 1) update / close what is already listed
-    for n in active:
-        if rules.get("bet") == "tip":
-            try:                                   # a social-first story picks up its brand's news coverage
-                from engine.social_first import absorb
+    # 0b) social-first stories pick up their brand's news coverage; then every article a listed story picks up is
+    #     read by the AI against its listing headline (engine/story_articles)
+    if rules.get("bet") == "tip":
+        from engine.social_first import absorb
+        for n in active:
+            try:
                 absorb(n, stories)
             except Exception as e:
                 print(f"⚠️ social story {n.sid}: {e}")
+    try:
+        from engine import story_articles as SA
+        snaps, jobs = {}, []
+        for n in active:
+            sn = json.loads(n.snapshot or "{}")
+            s_ = live.get(n.sid) or live.get(sn.get("follows") or "")
+            snaps[n.sid] = sn
+            jobs.append((n.sid, sn, sn.get("lead_brand") or sn.get("company"), (s_ or {}).get("members") or []))
+        if SA.judge(jobs):
+            for n in active:
+                n.snapshot = json.dumps(snaps[n.sid])
+    except Exception as e:
+        print(f"⚠️ story articles: {e}")
+
+    # 1) update / close what is already listed
+    for n in active:
         snap = json.loads(n.snapshot or "{}")
         s = live.get(n.sid) or live.get(snap.get("follows") or "")
         lead = snap.get("lead_brand") or _lead_brand(n.title) or snap.get("company")
@@ -318,27 +335,35 @@ def update_listings(stories, session, now=None, arena="food"):
         if not s and _clean_snapshot(snap, lead):    # not in the news right now: still clean the record
             n.snapshot = json.dumps(snap)
             print(f"🧹 Story {n.sid}: kept only {lead} articles ({snap['outlets']} outlets)")
+        from engine import story_articles as SA
+        anchor = _anchor(snap, n)
         if s:
             snap = _snapshot(s, snap, lead)
-            score = s["story_score"]
-            inputs = _inputs_from_live(s)
-            # a listed story keeps the topic it was listed on: the headline only follows a new lead article
-            # about the SAME topic ("Taco Bell brings back the Steakhouse Burrito" must not take over a
-            # story about smaller nachos)
-            anchor = _anchor(snap, n)
-            if snap.get("follows"):
-                pass                               # an escalated story keeps its trouble headline
-            elif not anchor or _same_topic(s["title"], anchor, lead):
-                n.title, n.url, n.source = s["title"], s["url"], s["source"]
-            elif not _same_topic(n.title, anchor, lead):
-                best = next((a for a in snap.get("articles", []) if _same_topic(a.get("title"), anchor, lead)), None)
-                if best:
-                    print(f"⚓ Story {n.sid}: headline back to its listing topic — {best['title'][:70]}")
-                    n.title, n.url, n.source = best["title"], best.get("url") or n.url, best.get("source") or n.source
+            dropped = SA.apply(snap)
+            if anchor and (dropped or snap.get("pending")):
+                # the news group holds articles that are not this story: score from the kept articles only
+                inputs = _inputs_from_snapshot(snap, now)
+                score = _score_from_snapshot(snap, now)
+            else:
+                score = s["story_score"]
+                inputs = _inputs_from_live(s)
             n.last_seen = now
         else:
+            SA.apply(snap)
             inputs = _inputs_from_snapshot(snap, now)
             score = _score_from_snapshot(snap, now)
+        # a listed story keeps the topic it was listed on: its headline only moves to an article the AI read as the
+        # same story (12 Dec 2026 — before, one shared word was enough and an outbreak letter took over a breach story)
+        if anchor and not snap.get("follows"):
+            if s and SA.on_topic(snap, s["title"], anchor):
+                n.title, n.url, n.source = s["title"], s["url"], s["source"]
+            elif not SA.on_topic(snap, n.title, anchor):
+                best = next((a for a in snap.get("articles", []) if SA.on_topic(snap, a.get("title"), anchor)), None)
+                best = best or {"title": anchor}
+                print(f"⚓ Story {n.sid}: headline back to its own story — {best['title'][:70]}")
+                n.title, n.url, n.source = best["title"], best.get("url") or n.url, best.get("source") or n.source
+        elif s and not anchor and not snap.get("follows"):
+            n.title, n.url, n.source = s["title"], s["url"], s["source"]
         # "Will they cave?": flag a headline that looks like the brand backing down
         b_ = snap.get("bet") or {}
         if b_.get("kind") == "cave" and not b_.get("caved") and b_.get("hint"):
@@ -460,6 +485,14 @@ def update_listings(stories, session, now=None, arena="food"):
         # nobody talking about it → not listed, however many news sites wrote it up
         if rules.get("min_talk") and not talked_about(session, s["sid"], s.get("company"), rules["min_talk"]):
             continue
+        clean = None
+        if rules.get("bet") == "tip":
+            # only the articles the AI reads as this story count toward its start (12 Dec 2026)
+            from engine import story_articles as SA
+            from engine.tipping import SPREAD_MIN_OUTLETS
+            clean = SA.for_listing(s, _lead_brand(s.get("title")) or s.get("company"))
+            if clean is None or clean["outlets"] < SPREAD_MIN_OUTLETS:
+                continue                          # not read yet (AI busy: next run), or spreading only by unrelated articles
         if room is not None:
             if room <= 0:
                 break
@@ -475,7 +508,8 @@ def update_listings(stories, session, now=None, arena="food"):
         try:
             from engine.story_market import make_line, make_outlets_bet, make_cave_bet
             if tip:
-                bet = _tip_bet({**s, "company": _lead_brand(s.get("title")) or s.get("company")}, closes, rl)
+                bet = _tip_bet({**s, "outlets": clean["outlets"], "all_outlets": clean["outlet_names"],
+                                "company": _lead_brand(s.get("title")) or s.get("company")}, closes, rl)
             elif cave:
                 bet = make_cave_bet({**s, "company": _lead_brand(s.get("title")) or s.get("company")}, closes)
             elif rules.get("bet") in ("outlets", "cave"):
@@ -487,6 +521,10 @@ def update_listings(stories, session, now=None, arena="food"):
             bet = None
         snap0 = {**_snapshot(s), "score_inputs": {**_inputs_from_live(s), "at": now},
                  "listed_title": s["title"]}            # the topic this story was listed on — kept for its life
+        if clean:
+            snap0["judged"] = clean["judged"]
+            from engine import story_articles as SA
+            SA.apply(snap0)
         if bet:
             snap0["bet"] = bet
         n = Narrative(sid=s["sid"], title=s["title"], url=s["url"], source=s["source"], arena=arena,
@@ -506,7 +544,7 @@ def update_listings(stories, session, now=None, arena="food"):
         except Exception:
             pass
         print(f"📌 Story listed  {s['sid']}  score {s['story_score']:.1f}  "
-              f"[{s['outlets']} outlets]  {s['title'][:70]}")
+              f"[{clean['outlets'] if clean else s['outlets']} outlets]  {s['title'][:70]}")
 
     if rules.get("bet") == "tip" and rules.get("listing", True):
         try:                                      # 24 Nov 2026: stories that start on Bluesky (engine/social_first)

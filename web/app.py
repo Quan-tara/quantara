@@ -97,6 +97,7 @@ async def startup_event():
             "ALTER TABLE brand_asks ADD COLUMN IF NOT EXISTS v INTEGER",
             "ALTER TABLE attention_items ADD COLUMN IF NOT EXISTS v INTEGER",
             "ALTER TABLE narrative_bets ADD COLUMN IF NOT EXISTS chance_open FLOAT",
+            "ALTER TABLE food_checks ADD COLUMN IF NOT EXISTS v INTEGER",
         ]
         for _sql in _migrations:
             try:
@@ -1807,6 +1808,11 @@ def api_audit():
         except Exception as e:
             session.rollback()
             out["players_lean"] = {"error": str(e)[:120]}
+        try:                                         # 12 Dec 2026: how the shared AI calls are doing today
+            from engine.narratives import ai_status
+            out["ai_calls"] = ai_status()
+        except Exception as e:
+            out["ai_calls"] = {"error": str(e)[:120]}
         try:
             from engine.predict_test import report as predict_report
             out["does_it_predict"] = predict_report(session)

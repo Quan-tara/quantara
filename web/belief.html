@@ -65,6 +65,8 @@ input.u { width: 64px; font: 13px var(--mono); padding: 6px; border-radius: 4px;
 .hist { font-size: 13px; border-left: 3px solid var(--line); padding-left: 8px; color: var(--muted) }
 .hist b { color: var(--text) }
   .wave-name { font-size: 1.15rem; font-weight: 600; text-wrap: balance; }
+.note-test { font-size: 12px; line-height: 1.5; color: var(--muted); border-left: 3px solid var(--amber); padding: 4px 0 4px 10px; max-width: 72ch }
+.note-test b { color: var(--amber) }
 .player { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px }
 .player button { font: 700 11px var(--mono); color: var(--text); background: var(--s3); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; cursor: pointer }
 .player input[type=range] { flex: 1; min-width: 140px; accent-color: #c4b5fd }
@@ -211,17 +213,43 @@ function hbar(label, v, color) {
     <span style="display:block;height:100%;width:${Math.round((v || 0) * 100)}%;background:${color}"></span></span><span class="mono">${pct(v)}</span></div>`;
 }
 
-function meaningHtml(m) {
-  const x = m.now || {}, t = m.trend || {};
+// 13 Dec 2026: how people feel and what they do about it — a ladder for today, the mood over time (with a player)
+const MOOD = [{ k: "anger", label: "angry", c: "var(--red)" }, { k: "mockery", label: "mocking the company", c: "var(--amber)" },
+              { k: "betrayal", label: "feel betrayed", c: "var(--narr)" }, { k: "action", label: "say they'll act", c: "var(--accent)" }];
+function ladderHtml(x, b) {
+  const steps = [["angry", x.anger, "var(--red)"], ["feel betrayed", x.betrayal, "var(--narr)"], ["say they'll act or did", x.action, "var(--accent)"]];
+  const s4 = b && b.top ? `<div style="display:grid;grid-template-columns:150px 1fr;gap:10px;align-items:center;font-size:13px">
+      <span class="muted">search “${esc(b.top.phrase)}”</span>
+      <span><b style="color:${b.acted ? "var(--red)" : "var(--text)"}">${b.top.rare ? `on ${b.top.days_on || 0} of the last 7 days` : `${b.top.ratio}× normal`}</b>${b.acted ? ` <span style="color:var(--red)">— people are acting</span>` : ""}</span></div>` : "";
+  return `<div style="display:grid;gap:6px;max-width:560px">
+    <span class="lbl" style="font-size:10px">From feeling to doing · of the posts about it, last 3 days</span>
+    ${steps.map(([l, v, c], i) => `<div style="display:grid;grid-template-columns:150px 1fr 48px;gap:10px;align-items:center;font-size:13px">
+      <span class="muted">${i ? "→ " : ""}${l}</span>
+      <span style="background:var(--s3);border-radius:3px;height:12px;overflow:hidden"><span style="display:block;height:100%;width:${Math.round((v || 0) * 100)}%;background:${c}"></span></span>
+      <b class="mono">${pct(v)}</b></div>`).join("")}${s4}</div>`;
+}
+function moodChart(pts, upto) {
+  const n = pts.length; upto = upto == null ? n - 1 : upto;
+  const W = 560, L = 34, R = 8, T = 10, H = 150, B = 26, t0 = pts[0].ts, t1 = pts[n - 1].ts;
+  const x = t => L + (t1 > t0 ? (t - t0) / (t1 - t0) : 0.5) * (W - L - R), y = v => T + (1 - Math.min(1, v || 0)) * (H - T);
+  const fmt = t => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const grid = [0, 0.5, 1].map(v => `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--s3)"/><text x="${L - 6}" y="${y(v) + 3}" text-anchor="end" font-size="10" fill="var(--muted)" font-family="var(--mono)">${Math.round(v * 100)}%</text>`).join("");
+  const lines = MOOD.map(m => { const ps = pts.slice(0, upto + 1).filter(p => p[m.k] != null);
+    if (!ps.length) return "";
+    const last = ps[ps.length - 1];
+    return `<polyline points="${ps.map(p => `${x(p.ts).toFixed(1)},${y(p[m.k]).toFixed(1)}`).join(" ")}" fill="none" stroke="${m.c}" stroke-width="2" stroke-linejoin="round"/>
+      <circle cx="${x(last.ts)}" cy="${y(last[m.k])}" r="3" fill="${m.c}"><title>${m.label}: ${pct(last[m.k])}</title></circle>`; }).join("");
+  const lab = (t, a) => `<text x="${x(t)}" y="${H + 18}" text-anchor="${a}" font-size="10" fill="var(--muted)">${fmt(t)}</text>`;
+  return `<svg viewBox="0 0 ${W} ${H + B}" width="100%" style="max-width:${W}px;display:block" role="img" aria-label="How people feel about it over time">
+    ${grid}${lines}${lab(t0, "start")}${n > 1 ? lab(t1, "end") : ""}</svg>`;
+}
+function meaningHtml(m, life) {
+  const x = m.now || {}, pts = (m.points || []).filter(p => p.ts);
   const morals = Object.keys(MORAL).filter(k => x[k] != null).sort((a, b) => x[b] - x[a]).slice(0, 2).filter(k => x[k] >= 0.15);
-  return `<div class="stats">
-      <div class="stat"><b>${pct(x.anger)}${arrow(t.anger)}</b><span>angry</span></div>
-      <div class="stat"><b>${pct(x.mockery)}${arrow(t.mockery)}</b><span>mocking the company</span></div>
-      <div class="stat"><b>${pct(x.betrayal)}${arrow(t.betrayal)}</b><span>feel betrayed</span></div>
-      <div class="stat"><b>${pct(x.action)}${arrow(t.action)}</b><span>say they will act or did</span></div></div>
-    <div style="display:grid;gap:5px;max-width:520px">
-      ${hbar("anger", x.anger, "var(--red)")}${hbar("disgust", x.disgust, "var(--amber)")}${hbar("fear", x.fear, "#a78bfa")}
-      ${hbar("sadness", x.sadness, "var(--accent)")}${hbar("amusement", x.amusement, "var(--green)")}${hbar("heat", x.arousal, "var(--narr)")}</div>
+  return `${ladderHtml(x, (life || {}).behaviour)}
+    ${pts.length > 1 ? `<div style="display:grid;gap:6px"><span class="lbl" style="font-size:10px">The mood over time · a reading every 12 hours</span>
+      <div id="mood-chart">${moodChart(pts)}</div>${player("mood")}
+      <div class="legend">${MOOD.map(m => `<span><i style="background:${m.c}"></i>${m.label}</span>`).join("")}</div></div>` : ""}
     <div style="font-size:13px;display:grid;gap:4px">
       ${x.agree != null ? `<div>${pct(x.agree)} agree with it · ${pct(x.disagree)} push back</div>` : ""}
       ${morals.length ? `<div>It appeals to <b>${morals.map(k => MORAL[k]).join("</b> and <b>")}</b></div>` : ""}
@@ -229,7 +257,20 @@ function meaningHtml(m) {
       ${(x.actions || []).length ? `<div>What they say they'll do: ${x.actions.map(g => `<span class="chip" style="border:1px solid var(--red)">${esc(g)}</span>`).join(" ")}</div>` : ""}
     </div>
     ${m.example ? `<div class="muted" style="font-size:13px">e.g. “${esc(m.example.slice(0, 220))}”</div>` : ""}
-    <div class="muted" style="font-size:12px">From ${m.posts} posts about it in the last 3 days · ▲ rising over the last readings</div>`;
+    <div class="note-test"><b>Being tested.</b> Do these feelings tell how far a narrative spreads, and what it costs brands? The framework expects
+      <i>betrayal</i> and <i>saying they'll act</i> to matter more than plain anger. The first answers on cost come in late December, once the
+      brands it hit have 20 trading days behind them. Searches are recorded but not counted yet. Until then, read this panel as a description,
+      not a signal.</div>
+    <div class="muted" style="font-size:12px">From ${m.posts} posts about it in the last 3 days, read by AI; a second AI model re-reads a sample every day.</div>`;
+}
+function moodPlayer(m) {
+  const pts = (m.points || []).filter(p => p.ts);
+  const fmt = t => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  makePlayer("mood", pts.length, i => {
+    $("#mood-chart").innerHTML = moodChart(pts, i);
+    const p = pts[i];
+    $("#mood-cap").textContent = `${fmt(p.ts)}: ${MOOD.map(k => `${k.label} ${pct(p[k.k])}`).join(" · ")}`;
+  });
 }
 
 function whoHtml(w) {
@@ -256,10 +297,10 @@ function whoHtml(w) {
     <div class="muted" style="font-size:12px">How the groups are found: people on Bluesky who follow mostly the same accounts form a circle (Leiden community detection). The AI names each circle from the accounts its members follow and a few of their posts, a second AI model checks the name, and circles of the same kind of people are put into one broad group. Hover a circle to see who they are. Private people are never named.</div>`;
 }
 
-function lifeHtml(l) {
+function lifeHtml(l, inLadder) {
   let h = "";
   const b = l.behaviour, hi = l.history;
-  if (b && b.top) h += `<div style="font-size:13px">People acting on it: searches for <b>“${esc(b.top.phrase)}”</b>
+  if (b && b.top && !inLadder) h += `<div style="font-size:13px">People acting on it: searches for <b>“${esc(b.top.phrase)}”</b>
     ${b.top.rare ? `— barely searched before, now searched on ${b.top.days_on || 0} of the last 7 days` : `at <b style="color:${b.acted ? "var(--red)" : "var(--text)"}">${b.top.ratio}×</b> their normal level`}
     ${b.acted ? " — <b style='color:var(--red)'>people are acting</b>" : ""} <span class="muted">(last 7 days vs the 8 weeks before, US, Google Trends)</span></div>`;
   if (hi && hi.peak) h += `<div style="font-size:13px" class="muted">Its long life: searched since ${esc(hi.first_year || "2004")} · all-time peak ${esc(hi.peak)}
@@ -356,13 +397,13 @@ async function load() {
 
     <section class="panel">
       <span class="lbl">How people feel and act</span>
-      ${n.meaning ? meaningHtml(n.meaning) : em ? `<div class="stats">
+      ${n.meaning ? meaningHtml(n.meaning, life) : em ? `<div class="stats">
           <div class="stat"><b>${pct(em.anger)}</b><span>of posts angry</span></div>
           <div class="stat"><b>${pct(em.disgust)}</b><span>disgusted</span></div>
           <div class="stat"><b>${pct(em.fear)}</b><span>afraid</span></div></div>
           ${n.emotion.example ? `<div class="muted" style="font-size:13px">e.g. “${esc(n.emotion.example.slice(0, 220))}”</div>` : ""}`
         : `<div class="empty">Not enough posts about it yet to read how people feel (it needs 8 in 3 days).</div>`}
-      ${lifeHtml(life)}
+      ${lifeHtml(life, !!n.meaning)}
       ${cel && cel.reach_now > 0 ? `<div style="font-size:13px">Reach: the most engaged posters have ${Number(cel.reach_now).toLocaleString()} followers together${(cel.celebrities || []).length ? ` · ⭐ ${cel.celebrities.slice(0, 3).map(c => esc(c.name || c.handle || "")).join(", ")}` : " · no celebrity attached"}</div>` : ""}
     </section>
 
@@ -411,6 +452,7 @@ async function load() {
   loadImpact(id);
   if (RC && RC.total.length > 2) reachPlayer(RC);
   if (n.carried_by && (n.carried_by.timeline || []).length && n.carried_by.map_ready) whoPlayer(n.carried_by);
+  if (n.meaning && (n.meaning.points || []).filter(p => p.ts).length > 1) moodPlayer(n.meaning);
 }
 
 // 13 Dec 2026: play the spread back day by day (the chart) and who it reached (the community map)

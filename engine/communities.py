@@ -47,6 +47,7 @@ KEEP_ID_JACCARD = 0.3
 LABELS_PER_RUN = 3
 MIN_AUTHORS = 3            # a narrative has "reached" a community when this many of its members carried it
 BIG = 10000
+LABEL_V = 2                # 2 = the name also says whether the community is in the US (13 Dec 2026)
 
 
 class CommunityAccount(Base):
@@ -80,6 +81,7 @@ class Community(Base):
     created_ts = Column(Float, nullable=False)
     updated_ts = Column(Float, nullable=False)
     active     = Column(Integer, nullable=False, default=1)
+    us         = Column(Integer, nullable=True)         # 13 Dec 2026: 1 = mostly US people, 0 = another country (left out)
 
 
 class CommunityRun(Base):
@@ -431,7 +433,8 @@ Some of their posts:
 {posts}
 Name the community as people would describe it (2-4 words, e.g. "progressive politics", "parents & family", "fitness &
 nutrition", "farm & ranch", "finance & markets", "food media & chefs") and say who they are in one sentence.
-Answer JSON only: {{"label": "", "about": ""}}"""
+us: are they mostly people in the United States (true), or mostly in another country — UK, Australia, Canada… (false)?
+Answer JSON only: {{"label": "", "about": "", "us": true}}"""
 
 _CHECK = """A community of social media accounts was named "{label}" ({about}).
 The accounts its members follow most distinctively:
@@ -447,7 +450,7 @@ def label_pending(session, now, ask, judge, profiles):
     for c in session.query(Community).filter(Community.active == 1).order_by(Community.size.desc()).all():
         members = [d for (d,) in session.query(CommunityAccount.did).filter(CommunityAccount.community == c.id,
                                                                             CommunityAccount.placed_by == "detect").all()]
-        h = _hash(members)
+        h = _hash(members + [f"label-v{LABEL_V}"])          # a new naming prompt names every community once again
         if c.label_for == h or done >= LABELS_PER_RUN:
             continue
         top = json.loads(c.top or "[]")
@@ -468,6 +471,7 @@ def label_pending(session, now, ask, judge, profiles):
         if not isinstance(res, dict) or not res.get("label"):
             continue
         c.label, c.about = str(res["label"])[:60], str(res.get("about") or "")[:240]
+        c.us = 0 if res.get("us") is False else 1
         c.label_ok = None
         if judge is not None:
             v = judge(_CHECK.format(label=c.label, about=c.about, follows=fl or "(none known)", posts=ps or "(none)"), max_tokens=20)
@@ -555,8 +559,11 @@ def for_belief(session, ids, days=14, now=None):
     if not ps:
         return None
     authors = list(dict.fromkeys(p.did for p in ps))
-    acc = placements(session, authors)
     cm = _communities(session)
+    # 13 Dec 2026: Quantara is US only — accounts in a community outside the US are left out of footprints and crossings
+    abroad = {c.id for c in cm.values() if c.us == 0}
+    allp = placements(session, authors)
+    acc = {d: a for d, a in allp.items() if a.community not in abroad}
     by = Counter(acc[d].community for d in authors if d in acc and acc[d].community is not None)
     mapped = sum(by.values())
     reach_at = reached(ps, acc)
@@ -566,6 +573,7 @@ def for_belief(session, ids, days=14, now=None):
             for c, k in by.most_common()]
     bridges = sorted((acc[d] for d in authors if d in acc and (acc[d].bridge or 0) >= 0.5), key=lambda a: -(a.bridge or 0))
     return {"posts": len(ps), "authors": len(authors), "mapped": mapped, "communities": rows,
+            "outside_us_left_out": len(allp) - len(acc),
             "reached": len(reach_at), "concentration": rows[0]["share"] if rows else None,
             "crossings": sorted(({"id": c, "name": name(cm.get(c)), "ts": t} for c, t in reach_at.items()), key=lambda x: x["ts"]),
             "bridges": {"count": len(bridges),
@@ -624,6 +632,7 @@ def overview(session, days=14, now=None):
             "last_run": {"ts": run_.ts, "accounts": run_.accounts, "communities": run_.communities, "quality": run_.quality,
                          "method": run_.method} if run_ else None,
             "communities": [{"id": c.id, "name": name(c), "about": c.about if c.label_ok != 0 else None, "size": c.size,
+                             "outside_us": c.us == 0,
                              "homophily": c.homophily, "lift": c.lift, "label_checked": c.label_ok,
                              "follows": [{"handle": x.get("handle"), "name": x.get("name")} for x in json.loads(c.top or "[]")
                                          if isinstance(x, dict) and x.get("handle") and (x.get("followers") or 0) >= BIG][:6],

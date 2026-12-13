@@ -333,9 +333,10 @@ async function load() {
     </section>
 
     <section class="panel">
-      <span class="lbl">Stories carrying it</span>
-      <div class="list">${n.carriers.map(c => `<div class="li"><a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title)}</a>
-        <div class="m">${c.brand ? `<span>${esc(c.brand)}</span>` : ""}<span>${day(c.ts)}</span>${c.status === "LISTED" ? `<span style="color:var(--amber);font-weight:700">on the board now</span>` : c.status ? `<span>${esc(c.status.toLowerCase())}</span>` : ""}</div></div>`).join("")}</div>
+      <span class="lbl">Its stories · live and finished</span>
+      <div class="list">${[...n.carriers].sort((a, b) => (b.status === "LISTED") - (a.status === "LISTED") || b.ts - a.ts).map(c => `<div class="li"><a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title)}</a>
+        <div class="m">${c.brand ? `<span>${esc(c.brand)}</span>` : ""}<span>${day(c.ts)}</span>${c.status === "LISTED" ? `<span style="color:var(--amber);font-weight:700">on the board now</span>`
+          : c.outcome ? `<span>on the board, ended: <b style="color:var(--text)">${esc(c.outcome)}</b></span>` : ""}</div></div>`).join("")}</div>
     </section>
 
     <section class="panel">

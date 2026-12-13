@@ -1632,6 +1632,17 @@ def api_reality_misses(days: int = 60):
         session.close()
 
 
+@app.get("/api/stories/without-narrative")
+def api_stories_without_narrative():
+    """For the checks page (13 Dec 2026): stories on the board or closed lately that carry no narrative."""
+    from engine.beliefs import stories_without_narrative
+    session = SessionLocal()
+    try:
+        return {"stories": stories_without_narrative(session)}
+    finally:
+        session.close()
+
+
 @app.get("/api/board/narratives")
 def api_board_narratives():
     """The narratives on the board (framework step 2), each with the sids of its stories listed now."""

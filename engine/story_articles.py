@@ -373,6 +373,58 @@ def food_trouble(session, s, ask=None, now=None):
     return v
 
 
+INDEX_READ_N = 10            # unread counting stories read per index reading (one AI call)
+
+
+def index_check(session, stories, ask=None, now=None, model_check=None):
+    """13 Dec 2026: the same meaning check as before a listing, now for every story that would COUNT in the index (gold bars,
+    a food bank's appeal and a blender recall were counting on words alone). stories: dicts with sid, title, raw_titles,
+    strongest first. → {sid: (ok, why, how)} with how = "ai" (read and kept), "model" (not read yet: the news classifier's
+    reading by meaning) or "words" (neither available: the word gate's verdict stands, so the index never drops on an
+    outage)."""
+    now = now or time.time()
+    _tables(session)
+    out, todo = {}, []
+    for s in stories:
+        sid = str(s.get("sid") or "")[:16]
+        if not sid:
+            continue
+        row = session.get(FoodCheck, sid)
+        if row is not None and row.v == FT_V:
+            out[sid] = (bool(row.ok), row.why or "", "ai")
+        else:
+            todo.append((sid, s))
+    if todo and _budget_ok():
+        part = todo[:INDEX_READ_N]
+        heads = [[s.get("title")] + [t for t in (s.get("raw_titles") or []) if t != s.get("title")][:3] for _, s in part]
+        res = _ft_ask(heads, ask)
+        if res:
+            for (sid, _s), v in zip(part, res):
+                session.merge(FoodCheck(sid=sid, ok=1 if v["ok"] else 0, company=v["company"], why=v["why"], ts=now, v=FT_V))
+                out[sid] = (bool(v["ok"]), v["why"], "ai")
+            session.commit()
+    left = [(sid, s) for sid, s in todo if sid not in out]
+    if left:
+        got = (model_check or _model_check)(session, [s.get("title") or "" for _, s in left])
+        for (sid, _s), ok in zip(left, got or [None] * len(left)):
+            out[sid] = (True, "", "words") if ok is None else (bool(ok), "" if ok else "not food & drink trouble (by meaning)", "model")
+    return out
+
+
+def _model_check(session, titles):
+    """The news classifier's reading (food & drink AND trouble), or None when it is not trained."""
+    try:
+        from engine import stream as ST, stream_model as SM
+        m = SM.current(session, "news")
+        if m is None or m.trouble is None:
+            return None
+        sc = m.score(ST.encode(titles))
+        return [f >= m.threshold and tr >= 0.5 for f, tr in zip(sc["food"], sc["trouble"])]
+    except Exception as e:
+        print(f"⚠️ index check (meaning): {e}")
+        return None
+
+
 def _ft_ask(head_lists, ask=None):
     """[[main headline, more…], …] → [{"ok", "company", "why"}] in order, or None when the AI gave nothing usable."""
     if ask is None:

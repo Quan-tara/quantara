@@ -467,12 +467,27 @@ def report(session, max_age=600):
     return _cache["data"]
 
 
-def _counts_today(title):
+def _counts_today(title, sid=None, checked=None):
+    """Would today's rules count this warning? The word gate, and (13 Dec 2026) the AI's meaning check where it read the
+    story — so a gold-bar or food-bank headline logged before the check is left out of every test too."""
+    if sid and checked and checked.get(str(sid)[:16]) is False:
+        return False
     try:
         from engine.everyday import index_gate
         return index_gate(title or "")[0]
     except Exception:
         return True
+
+
+def _checked(session):
+    """{sid: ok} from the AI's current food & drink check."""
+    try:
+        from engine.story_articles import FoodCheck, FT_V, _tables
+        _tables(session)
+        return {sid: bool(ok) for sid, ok in session.query(FoodCheck.sid, FoodCheck.ok).filter(FoodCheck.v == FT_V).all()}
+    except Exception:
+        session.rollback()
+        return {}
 
 
 def _report(session):
@@ -590,13 +605,14 @@ def _report(session):
             lvl = new_lvl
     left_out["repeats"] = 0
     left_out["previous"] = 0
+    checked = _checked(session)
     for f in session.query(ForwardLog).order_by(ForwardLog.ts.desc()).limit(2000).all():
         if f.kind == "spot" and f.sid in test_cards:
             continue
         if f.id in repeat_ids:
             left_out["repeats"] += 1
             continue
-        if f.kind in ("signal", "spread", "listed", "narrative") and f.title and not _counts_today(f.title):
+        if f.kind in ("signal", "spread", "listed", "narrative") and f.title and not _counts_today(f.title, f.sid, checked):
             left_out["forward"] += 1
             continue
         o = outcome(session, f.brand, f.ts, cache) if f.brand else None

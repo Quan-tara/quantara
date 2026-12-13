@@ -92,6 +92,22 @@ def _social(session):
                      "source": s.get("source"), "demand": dem, "gate": None if ok else why,
                      "spread_r": s.get("spread_r"), "outlets": s.get("outlets") or 0, "regions": s.get("regions") or []})
     rows.sort(key=lambda x: x["weighted"], reverse=True)
+    # 13 Dec 2026: words let a story in, meaning decides whether it counts (the AI's check, as before a listing)
+    try:
+        from engine import story_articles as SA
+        by_sid = {s["sid"]: s for s in stories}
+        verdict = SA.index_check(session, [by_sid[x["sid"]] for x in rows if x["weighted"] > 0])
+        for x in rows:
+            v = verdict.get(str(x["sid"])[:16])
+            if x["weighted"] > 0 and v:
+                x["check"] = v[2]
+                if not v[0]:
+                    x["weighted"], x["demand"] = 0.0, ""
+                    x["gate"] = "not food & drink trouble" + (f" ({v[1]})" if v[1] else "")
+        rows.sort(key=lambda x: x["weighted"], reverse=True)
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ index check error: {e}")
     try:                                           # headline tone (test, recorded only): counting stories first
         from engine.tone import tones
         tn = tones(session, [x["title"] for x in rows])

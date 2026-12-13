@@ -464,6 +464,12 @@ def _tip_signal(session, now):
     return rep
 
 
+def _score_vs_outlets(session, now):
+    """13 Dec 2026: does the index's story score add anything to the plain outlet count? (engine/history_test)"""
+    from engine.history_test import score_vs_outlets
+    return score_vs_outlets(session, now)
+
+
 def build(session, now=None):
     now = now or time.time()
     out = {"ts": now, "note": ("Does it predict? Each test freezes what the site said at a moment and counts what happened "
@@ -489,7 +495,8 @@ def build(session, now=None):
                     ("product_basis_risk", _pr("test_basis_risk")),
                     ("product_protection_backtest", _pr("test_protection")),
                     ("product_bad_case", _pr("test_bad_case")),
-                    ("product_credibility", _pr("test_credibility"))):
+                    ("product_credibility", _pr("test_credibility")),
+                    ("index_score_vs_outlets", _score_vs_outlets)):
         try:
             out[key] = fn(session, now)
         except Exception as e:
@@ -519,7 +526,8 @@ def run(session=None, now=None, force=False):
                                                                       "complexity_coevolution", "css_echo_chambers",
                                                                       "complexity_tipping_signal",
                                                                       "transmission_switching_costs",
-                                                                      "product_credibility"))
+                                                                      "product_credibility",
+                                                                      "index_score_vs_outlets"))
         if not force and last and fresh and now - last[0] < EVERY_S:
             return None
     finally:

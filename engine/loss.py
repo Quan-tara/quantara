@@ -32,7 +32,7 @@ from db.database import Base
 CARRY_DAYS = 14
 K_EFFECT = 8                  # cases' weight pulling a learned effect towards 0 (no effect)
 CAP = -60.0
-SWITCH_BATCH = 40
+SWITCH_BATCH = 15             # 13 Dec 2026: facts take ~60 tokens a brand — 40 at once was cut off
 HISTRESP_BATCH = 20
 HISTRESP_CALLS_DAY = 10
 TRUST_MIN = 30
@@ -118,7 +118,7 @@ def read_switching(session, now=None, ask=None):
         return 0
     if ask is None:
         from engine.narratives import ask_json as ask
-    res = ask(_SWITCH.format(items="\n".join(f"{i + 1}. {_name(b)}" for i, b in enumerate(todo))), max_tokens=60 + 30 * len(todo))
+    res = ask(_SWITCH.format(items="\n".join(f"{i + 1}. {_name(b)}" for i, b in enumerate(todo))), max_tokens=100 + 80 * len(todo))
     r = (res or {}).get("r") if isinstance(res, dict) else None
     if not isinstance(r, dict):
         return 0
@@ -151,7 +151,8 @@ def switching_check(session, now, judge):
     rows = rows[:15]
     if not rows:
         return 0, 0, []
-    res = judge(_SWITCH.format(items="\n".join(f"{i + 1}. {_name(r.brand)}" for i, r in enumerate(rows))), max_tokens=600)
+    res = judge(_SWITCH.format(items="\n".join(f"{i + 1}. {_name(r.brand)}" for i, r in enumerate(rows))),
+                max_tokens=100 + 80 * len(rows))
     got = (res or {}).get("r") if isinstance(res, dict) else None
     if not isinstance(got, dict):
         return 0, 0, []

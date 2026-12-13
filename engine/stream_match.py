@@ -196,6 +196,11 @@ def recent(session, now=None):
     now = now or time.time()
     posts = session.query(ST.StreamPost).filter(ST.StreamPost.ts >= now - STORY_HOURS * 3600).all()
     X = np.vstack([ST.unpack(p.vec) for p in posts]) if posts else None
+    # 13 Dec 2026: detach them. A commit marks every object in the session as stale, and the next touch reloads it with
+    # its own query — with tens of thousands of posts, one query per post per story checked: the collector "stalled"
+    # for hours in the Bluesky check. Detached, they keep what was loaded and never go back to the database.
+    for p in posts:
+        session.expunge(p)
     return posts, X
 
 

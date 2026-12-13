@@ -658,31 +658,37 @@ def collect_all_arenas():
             _s.close()
     except Exception as e:
         print(f"❌ narrative bets error: {e}")
+    ni.beat("news history")
     try:                                         # 29 Nov 2026: 3 years of past trouble stories for the tip test (background)
         from engine.news_history import resume as _news_history
         _news_history()
     except Exception as e:
         print(f"❌ news history error: {e}")
+    ni.beat("bluesky checks")
     try:
         from engine.social import run_social_checks
         run_social_checks()
     except Exception as e:
         print(f"❌ social buzz recorder error: {e}")
+    ni.beat("discovery")
     try:
         from engine.discovery import run_discovery
         run_discovery()
     except Exception as e:
         print(f"❌ discovery error: {e}")
+    ni.beat("reputation")
     try:
         from engine.reputation import compute_reputation
         compute_reputation()
     except Exception as e:
         print(f"❌ reputation index error: {e}")
+    ni.beat("short titles")
     try:
         from engine.titles import run_titles
         run_titles()
     except Exception as e:
         print(f"❌ short titles error: {e}")
+    ni.beat("youtube")
     try:
         from engine.youtube import run_youtube_checks
         run_youtube_checks()

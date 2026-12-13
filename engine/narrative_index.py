@@ -1417,7 +1417,10 @@ def check_stuck(told=None):
     if t is None or time.time() - _beat["since"] < STUCK_S or told == (_beat["step"], _beat["since"]):
         return told
     frame = sys._current_frames().get(t)
-    stack = traceback.format_stack(frame)[-8:] if frame else []
+    full = traceback.format_stack(frame) if frame else []
+    # our own lines say WHICH step and query; the library lines only say "waiting" — keep ours, plus the innermost two
+    own = [l for l in full if "site-packages" not in l and "/lib/python" not in l]
+    stack = own[-8:] + [l for l in full[-2:] if l not in own]
     _beat["stuck"] = {"step": _beat["step"], "for_s": round(time.time() - _beat["since"]), "at": time.time(),
                       "where": [l.strip().replace("\n", " | ")[:300] for l in stack]}
     print(f"🐢 Collector stuck {round(time.time() - _beat['since'])} s in step '{_beat['step']}':\n" + "".join(stack))

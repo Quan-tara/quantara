@@ -57,6 +57,20 @@ _method = {}
 # ─────────────────────────────────────────────
 # METHOD START
 # ─────────────────────────────────────────────
+def method_start_of(session, version):
+    """The start of any named rules version (written the first time it is asked for)."""
+    if version in _method:
+        return _method[version]
+    row = session.query(MethodStart).filter(MethodStart.version == version).first()
+    if not row:
+        row = MethodStart(version=version, ts=time.time())
+        session.add(row)
+        session.commit()
+        print(f"📏 Measuring restarts with rules {version}")
+    _method[version] = row.ts
+    return row.ts
+
+
 def method_start(session):
     if METHOD_VERSION in _method:
         return _method[METHOD_VERSION]

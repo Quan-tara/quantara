@@ -7,7 +7,7 @@ part. This module reads them back and, for each big move of the last days, says 
   move      the biggest rises and falls (≥ MOVE_PTS index points within MOVE_WINDOW_H hours), at most one per half day
   halves    how much of the move came from safety and how much from social (each counts half)
   stories   for the social half: the stories whose weight changed the most between the low and the high, in index points
-            (a story among the top 5 adds weighted / 5 to social, so weighted / 10 to the index)
+            (a story among the top TOP_N adds weighted / TOP_N to social, half of that to the index)
   narratives  when the narrative index has taken over the social half, the narratives whose share changed the most
   safety    the safety half's lead story at the high, when safety moved
   missing   readings where the social half was missing (its data older than 2 h, e.g. a stalled collector): the index
@@ -19,12 +19,13 @@ Read-only: nothing here changes the index.
 import json
 import time
 
+from engine.reputation import TOP_N
+
 DAY = 86400
 MOVE_PTS = 8.0
 MOVE_WINDOW_H = 12
 SPACING_H = 12
 MAX_MOVES = 6
-TOP_N = 5          # as in engine/reputation
 HALF = 0.5
 
 
@@ -100,7 +101,7 @@ def story_drivers(top_a, top_b, n=5):
         pb, xb = b.get(sid, (0.0, None))
         x = xb or xa
         rows.append({"title": x.get("title"), "company": x.get("company"), "sid": sid, "index_points": round(pb - pa, 2),
-                     "how": "new in the top 5" if sid not in a else "left the top 5" if sid not in b else
+                     "how": f"new in the top {TOP_N}" if sid not in a else f"left the top {TOP_N}" if sid not in b else
                             "grew" if pb > pa else "shrank",
                      "outlets": x.get("outlets"), "posts": x.get("posts"), "checked_by": x.get("check")})
     rows = [r for r in rows if abs(r["index_points"]) >= 0.05]          # unchanged stories explain nothing
@@ -148,7 +149,13 @@ def _when(ts):
 
 def explain(session, days=7, now=None):
     now = now or time.time()
-    ticks = _ticks(session, now - days * DAY, now)
+    try:                                   # readings under today's index rules only: a change of rules is not a move
+        from engine.reputation import index_start
+        start = index_start(session)
+    except Exception:
+        session.rollback()
+        start = 0.0
+    ticks = _ticks(session, max(now - days * DAY, start), now)
     if len(ticks) < 2:
         return {"moves": [], "missing_social": [], "note": "not enough readings yet"}
     switched = False
@@ -183,9 +190,9 @@ def explain(session, days=7, now=None):
     g = gaps(ticks)
     missing = [{"from": _when(x["from"]), "to": _when(x["to"]), "readings": x["readings"]} for x in g]
     n_missing = sum(x["readings"] for x in g)
-    return {"days": days, "readings": len(ticks), "social_from": "narrative index" if switched else "top 5 stories",
+    return {"days": days, "readings": len(ticks), "social_from": "narrative index" if switched else f"top {TOP_N} stories",
             "moves": moves, "missing_social": missing[-10:],
             "missing_social_share": round(100 * n_missing / len(ticks), 1),
             "note": (f"Moves of {MOVE_PTS:g}+ points within {MOVE_WINDOW_H} h. Story points = the story's share of the "
-                     "index (weighted / 5 in the social half, which counts half). When the social half is missing, the "
+                     f"index (weighted / {TOP_N} in the social half, which counts half). When the social half is missing, the "
                      "index shows safety alone — those readings are listed, not explained as moves.")}

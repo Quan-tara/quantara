@@ -4,9 +4,12 @@ Food Reputation Index (FRI) — the one number companies buy protection on
   FRI = 50% SAFETY  (the FSNI: recalls, outbreaks, FDA, GDELT — unchanged)
       + 50% SOCIAL  (food & drink stories people argue about)
 
-SOCIAL = average of the 5 strongest food & drink stories (story score 0–100, empty slots
+SOCIAL = average of the 15 strongest food & drink stories (story score 0–100, empty slots
 count 0). A story people are really talking about counts more: up to +50% for Bluesky
 posts about it (40 posts in 24 h = the full +50%).
+13 Dec 2026: 15 stories instead of 5 (one story could move the index 10 points in hours); a story counts only once the
+AI reads it as trouble for a US food or drink company, under the company the AI names; one news event counts once, however
+many entries carry it. The normal level restarts with these rules (INDEX_RULES).
 
 OUTLOOK (0–100) — where the index is likely heading, from four early signals:
   crowd     40%  players' bets: average chance they give on listed stories
@@ -39,7 +42,9 @@ from db.models import (ArenaReading, BehaviourSignal, IndexTick, Narrative, Prot
                        ReputationTick, SocialSignal)
 
 SAFETY_W, SOCIAL_W = 0.5, 0.5
-TOP_N = 5
+TOP_N = 15
+KEEP_TOP = 25                    # stories stored with each reading (engine/index_moves reads them back)
+INDEX_RULES = "fri-2026-12-13"   # the index's own rules version: its normal level and history count from its start
 TALK_FULL = 40
 WEIGHTS = {"crowd": 0.40, "buzz": 0.30, "searches": 0.0, "momentum": 0.30}   # searches: shown, not counted (28 Nov:
 # brand searches like "cancel kroger" move on their own, whatever the story — not yet a proven signal)
@@ -104,6 +109,10 @@ def _social(session):
                 if not v[0]:
                     x["weighted"], x["demand"] = 0.0, ""
                     x["gate"] = "not food & drink trouble" + (f" ({v[1]})" if v[1] else "")
+                elif v[3] and v[3] != x.get("company"):
+                    # the company the AI read the story as being about, not the brand word in the headline
+                    # ("subway" in a train story, DoorDash on a Senate hearing)
+                    x["company_by_words"], x["company"] = x.get("company"), v[3]
         rows.sort(key=lambda x: x["weighted"], reverse=True)
     except Exception as e:
         session.rollback()
@@ -133,10 +142,63 @@ def _social(session):
     except Exception as e:
         session.rollback()
         print(f"⚠️ voices error: {e}")
+    try:
+        one_event_once(rows)
+    except Exception as e:
+        print(f"⚠️ same-event check error: {e}")
     _social.last_rows = rows                       # all stories, for the sector stocks
     top = rows[:TOP_N]
     social = sum(x["weighted"] for x in top) / TOP_N
-    return round(social, 2), rows[:15]
+    return round(social, 2), rows[:KEEP_TOP]
+
+
+def _norm_title(t):
+    return re.sub(r"[^a-z0-9]+", " ", (t or "").lower().replace("’", "'")).strip()
+
+
+def one_event_once(rows, encode=None, line=None):
+    """13 Dec 2026: one news event counts once. The same recall or hack often sits in the list 2–3 times (one entry per
+    brand named, or split by the grouping); when one copy left and another came in, the index jumped with nothing new
+    in the world. Two counting entries are one event when their headlines are the same, or mean the same event (the
+    same-event line the news grouping uses, set by the second model) and they are not about two different companies.
+    The strongest copy counts; the others are kept, marked, at 0. rows: strongest first. → how many were folded."""
+    live = [x for x in rows if (x.get("weighted") or 0) > 0]
+    if len(live) < 2:
+        return 0
+    vecs = None
+    try:
+        if encode is None:
+            from engine import stream as ST
+            encode = ST.encode
+        if line is None:
+            from engine import narrative_index as NI
+            line = NI._meaning_line()
+        if line is not None:
+            vecs = encode([x.get("title") or "" for x in live])
+    except Exception as e:
+        print(f"⚠️ same-event check (meaning): {e}")
+        vecs = None
+    co = lambda x: (x.get("company") or "").strip().lower().replace("’", "'")
+    kept, folded = [], 0
+    for i, x in enumerate(live):
+        twin = None
+        for j in kept:
+            y = live[j]
+            if _norm_title(x.get("title")) == _norm_title(y.get("title")):
+                twin = y
+                break
+            if vecs is not None and (not co(x) or not co(y) or co(x) == co(y)) and float(vecs[i] @ vecs[j]) >= line:
+                twin = y
+                break
+        if twin is None:
+            kept.append(i)
+            continue
+        x["weighted"], x["same_as"] = 0.0, twin["sid"]
+        x["gate"] = f"same event as “{(twin.get('title') or '')[:80]}”"
+        folded += 1
+    if folded:
+        rows.sort(key=lambda x: x["weighted"], reverse=True)
+    return folded
 
 
 # ─────────────────────────────────────────────
@@ -199,6 +261,17 @@ def _momentum(session, value):
 # the index rules changed on 15 Nov 2026 (one gate for real pressure, no fluff): the "normal" level is
 # built only from readings made with the current rules, so old and new are never compared
 METHOD_SINCE = 1794772800.0   # 2026-11-15 20:00 UTC (22:00 Kyiv)
+
+
+def index_start(session):
+    """When the index's current rules started (INDEX_RULES): its normal level, chart and price history count from here,
+    so readings made under the old rules (5 stories, words only) are never mixed in."""
+    from engine import attention as A
+    try:
+        return A.method_start_of(session, INDEX_RULES)
+    except Exception:
+        session.rollback()
+        return METHOD_SINCE
 
 
 def label_for(o):
@@ -343,6 +416,7 @@ def compute_reputation():
         except Exception as e:
             since_rules = METHOD_SINCE
             print(f"⚠️ method start error: {e}")
+        since_rules = max(since_rules, index_start(session))
         hist = [r.value for r in session.query(ReputationTick).filter(ReputationTick.ts >= max(time.time() - 7 * DAY,
                                                                                                since_rules)).all()]
         normal = round(statistics.median(hist), 2) if len(hist) >= 20 else None
@@ -399,15 +473,17 @@ def compute_reputation():
 
 
 def snapshot(session, days=7):
-    rows = (session.query(ReputationTick).filter(ReputationTick.ts >= time.time() - days * DAY)
+    start = index_start(session)
+    rows = (session.query(ReputationTick).filter(ReputationTick.ts >= max(time.time() - days * DAY, start))
             .order_by(ReputationTick.ts).all())
     if not rows:
-        return {"value": None, "series": [], "message": "no reading yet — the first comes with the next collector run"}
+        return {"value": None, "series": [], "rules_since": start,
+                "message": "no reading yet — the first comes with the next collector run"}
     last = rows[-1]
     ago = lambda h: next((r.value for r in reversed(rows) if r.ts <= last.ts - h * 3600), None)
     d24, d7 = ago(24), (rows[0].value if rows[0].ts <= last.ts - 6 * DAY else None)
     step = max(1, len(rows) // 300)
-    return {"ts": last.ts, "value": last.value, "safety": last.safety, "social": last.social,
+    return {"ts": last.ts, "value": last.value, "safety": last.safety, "social": last.social, "rules_since": start,
             "normal": last.normal, "change_24h": None if d24 is None else round(last.value - d24, 2),
             "change_7d": None if d7 is None else round(last.value - d7, 2),
             "outlook": last.outlook, "label": last.label, "parts": json.loads(last.parts or "{}"),
@@ -453,7 +529,8 @@ def _daily_series(session, which):
         return hit[1]
     if which == "FRI":
         day = cast(ReputationTick.ts / DAY - 0.5, Integer)    # whole day number (floor on Postgres and SQLite)
-        q = session.query(day, func.avg(ReputationTick.value)).group_by(day).order_by(day)
+        q = (session.query(day, func.avg(ReputationTick.value)).filter(ReputationTick.ts >= index_start(session))
+             .group_by(day).order_by(day))
     else:
         day = cast(IndexTick.ts / DAY - 0.5, Integer)
         q = (session.query(day, func.avg(IndexTick.value)).filter(IndexTick.headlines.isnot(None))

@@ -38,11 +38,13 @@ def _spearman(x, y):
 
 
 def _index_days(session):
-    """{day: (value, safety, social)} — daily averages of the Food Reputation Index."""
+    """{day: (value, safety, social)} — daily averages of the Food Reputation Index, under its current rules only
+    (13 Dec 2026: 15 stories, each event once — a change of level is not a change in the world)."""
     from db.models import ReputationTick
+    from engine.reputation import index_start
     by = {}
     for ts, v, sa, so in session.query(ReputationTick.ts, ReputationTick.value, ReputationTick.safety,
-                                       ReputationTick.social).all():
+                                       ReputationTick.social).filter(ReputationTick.ts >= index_start(session)).all():
         by.setdefault(date.fromtimestamp(ts).isoformat(), []).append((v, sa, so))
     out = {}
     for d, rows in by.items():

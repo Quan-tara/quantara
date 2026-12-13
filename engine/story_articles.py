@@ -379,9 +379,9 @@ INDEX_READ_N = 10            # unread counting stories read per index reading (o
 def index_check(session, stories, ask=None, now=None, model_check=None):
     """13 Dec 2026: the same meaning check as before a listing, now for every story that would COUNT in the index (gold bars,
     a food bank's appeal and a blender recall were counting on words alone). stories: dicts with sid, title, raw_titles,
-    strongest first. → {sid: (ok, why, how)} with how = "ai" (read and kept), "model" (not read yet: the news classifier's
-    reading by meaning) or "words" (neither available: the word gate's verdict stands, so the index never drops on an
-    outage)."""
+    strongest first. → {sid: (ok, why, how, company)} with how = "ai" (read and kept; company = the company the AI read
+    the story as being about), "model" (not read yet: the news classifier's reading by meaning) or "words" (neither
+    available: the word gate's verdict stands, so the index never drops on an outage); company None unless "ai"."""
     now = now or time.time()
     _tables(session)
     out, todo = {}, []
@@ -391,7 +391,7 @@ def index_check(session, stories, ask=None, now=None, model_check=None):
             continue
         row = session.get(FoodCheck, sid)
         if row is not None and row.v == FT_V:
-            out[sid] = (bool(row.ok), row.why or "", "ai")
+            out[sid] = (bool(row.ok), row.why or "", "ai", row.company)
         else:
             todo.append((sid, s))
     if todo and _budget_ok():
@@ -401,13 +401,14 @@ def index_check(session, stories, ask=None, now=None, model_check=None):
         if res:
             for (sid, _s), v in zip(part, res):
                 session.merge(FoodCheck(sid=sid, ok=1 if v["ok"] else 0, company=v["company"], why=v["why"], ts=now, v=FT_V))
-                out[sid] = (bool(v["ok"]), v["why"], "ai")
+                out[sid] = (bool(v["ok"]), v["why"], "ai", v["company"])
             session.commit()
     left = [(sid, s) for sid, s in todo if sid not in out]
     if left:
         got = (model_check or _model_check)(session, [s.get("title") or "" for _, s in left])
         for (sid, _s), ok in zip(left, got or [None] * len(left)):
-            out[sid] = (True, "", "words") if ok is None else (bool(ok), "" if ok else "not food & drink trouble (by meaning)", "model")
+            out[sid] = (True, "", "words", None) if ok is None else \
+                (bool(ok), "" if ok else "not food & drink trouble (by meaning)", "model", None)
     return out
 
 

@@ -837,6 +837,14 @@ def detail(session, bid, now=None):
     status = dict(session.query(Narrative.sid, Narrative.status).filter(Narrative.sid.in_(sids)).all()) if sids else {}
     x["carriers"] = [{"sid": l.sid, "title": l.title, "brand": l.brand, "ts": l.ts, "variant": l.variant,
                       "status": status.get(l.sid)} for l in links[:60]]
+    try:                                             # 13 Dec 2026: how far it has reached, and how fast (engine/reach)
+        from engine.reach import curve as _reach
+        # facts only (reach, fastest burst, the last 3 days); the page's phase badge stays the one reading of "now"
+        x["reach_curve"] = _reach(session, [(l.sid, l.ts) for l in links], b.first_ts, now)
+    except Exception as e:
+        session.rollback()
+        x["reach_curve"] = None
+        print(f"⚠️ narrative reach for {b.id}: {e}")
     try:
         c = constellation(session, now, days=30)
         names = {n["id"]: n["name"] for n in c["nodes"]}

@@ -439,6 +439,15 @@ def _css(name):
     return fn
 
 
+def _tip_signal(session, now):
+    """13 Dec 2026: the tipping signal learned on earlier days and judged on later ones (engine/tipping_signal); a fit
+    that holds up on the later days becomes the live detector's rule."""
+    from engine import tipping_signal as TS
+    rep = TS.fit(_readings(session, now))
+    rep["now_used_by_detector"] = TS.save(session, rep, now) or TS.current(session)
+    return rep
+
+
 def build(session, now=None):
     now = now or time.time()
     out = {"ts": now, "note": ("Does it predict? Each test freezes what the site said at a moment and counts what happened "
@@ -455,7 +464,8 @@ def build(session, now=None):
                     ("complexity_coevolution", _cx("test_coevolution")),
                     ("css_crossing", _css("test_crossing")),
                     ("css_complex_contagion", _css("test_complex_contagion")),
-                    ("css_echo_chambers", _css("test_echo_chambers"))):
+                    ("css_echo_chambers", _css("test_echo_chambers")),
+                    ("complexity_tipping_signal", _tip_signal)):
         try:
             out[key] = fn(session, now)
         except Exception as e:
@@ -482,7 +492,8 @@ def run(session=None, now=None, force=False):
         # a test added since the last run (12 Dec 2026: constellations) runs at once rather than the next day
         fresh = last and all(k in json.loads(last[1] or "{}") for k in ("constellations", "shiller_4_impact_over_time",
                                                                       "shiller_5_truth_not_enough", "shiller_6_repetition",
-                                                                      "complexity_coevolution", "css_echo_chambers"))
+                                                                      "complexity_coevolution", "css_echo_chambers",
+                                                                      "complexity_tipping_signal"))
         if not force and last and fresh and now - last[0] < EVERY_S:
             return None
     finally:

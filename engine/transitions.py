@@ -15,8 +15,10 @@ Every 3-hourly timeline reading of a story (engine/measures.py) gets an assessme
   * early warning — critical slowing down: in the last few readings the growth swings more (variance) and
     changes more slowly (lag-1 autocorrelation) than before. Shorter window than measures.early_warning
     (stories live 3–5 days).
-  * transition — the first reading where the reinforcing loop has won for two readings in a row
-    (R ≥ TRANSITION_R on news or talk, with real new coverage, and no strong brake yet). Stamped once.
+  * transition — the first reading where the learned tipping signal fires (engine/tipping_signal: new outlets in
+    the last 12 h speeding up against the day before, K and M learned on earlier days and kept only when they held up
+    on later ones) and no strong brake yet. Stamped once. (13 Dec 2026 — the hand-set rule it replaces, "R ≥ 1 for
+    two readings in a row", caught 20% of the stories that tipped and fired on 29% of the others.)
 
 Nothing here changes scores, the index, listing, bets or prices. report() compares "transition detected"
 with the practical rule on finished stories: earlier? fewer misses? fewer false alarms?
@@ -29,9 +31,6 @@ from sqlalchemy import Boolean, Column, Float, Integer, String
 
 from db.database import Base
 
-TRANSITION_R = 1.0         # reinforcing ≥ balancing
-TRANSITION_MIN_NEW = 2     # …with at least this many new outlets (or 10× as many posts) in 24 h
-SUSTAIN = 2                # readings in a row
 EW_WINDOW = 4              # readings per early-warning window (≈ 12 h each)
 STRONG_BRAKES = ("reversal", "apology", "action")
 PER_DAY = 8                # readings per day at one every 3 h
@@ -72,8 +71,19 @@ def early_warning(growth, window=EW_WINDOW):
     return statistics.pvariance(now_) > statistics.pvariance(before) and _ac1(now_) > _ac1(before)
 
 
-def assess(points, responses=()):
-    """points: timeline readings (oldest first) with ts, outlets, posts. responses: company response kinds so far."""
+def _outlets_at(points, t):
+    v = None
+    for p in points:
+        if p["ts"] > t:
+            break
+        v = p.get("outlets") or 0
+    return v
+
+
+def assess(points, responses=(), rule=None):
+    """points: timeline readings (oldest first) with ts, outlets, posts. responses: company response kinds so far.
+    rule: the tipping signal's K and M (engine/tipping_signal) — 13 Dec 2026: "reinforcing" now means that signal
+    fired (new outlets in 12 h speeding up against the day before), learned from history instead of set by hand."""
     if len(points) < 2:
         return None
     outs = [p.get("outlets") or 0 for p in points]
@@ -87,8 +97,13 @@ def assess(points, responses=()):
     order = ["reversal", "apology", "action", "denial", "statement"]
     brake = next((b for b in order if b in set(responses)), None)
     strong = brake in STRONG_BRAKES
-    growing = new_now >= TRANSITION_MIN_NEW or p_now >= 10 * TRANSITION_MIN_NEW
-    if (max(r_news, r_talk) >= TRANSITION_R and growing) and not strong:
+    from engine.tipping_signal import fires, DEFAULT
+    rule = rule or DEFAULT
+    t = points[-1]["ts"]
+    o12, o36 = _outlets_at(points, t - 12 * 3600), _outlets_at(points, t - 36 * 3600)
+    signal = (o12 is not None and o36 is not None and
+              fires(max(0, outs[-1] - o12), max(0, o12 - o36), rule["k"], rule["m"]))
+    if signal and not strong:
         dom = "reinforcing"
     elif strong or (new_now == 0 and p_now <= p_before):
         dom = "balancing"
@@ -112,14 +127,12 @@ def record(session, sid, now=None):
         return None                                  # this reading is assessed already
     resp = [k for (k,) in session.query(CompanyResponse.kind).filter(CompanyResponse.sid == sid,
                                                                        CompanyResponse.ts <= pts[-1]["ts"]).all()]
-    a = assess(pts, resp)
+    from engine.tipping_signal import current as _rule
+    a = assess(pts, resp, _rule(session))
     if not a:
         return None
     already = session.query(StoryTransition).filter(StoryTransition.sid == sid, StoryTransition.transition.is_(True)).first()
-    prev = [d for (d,) in session.query(StoryTransition.dominance).filter(StoryTransition.sid == sid)
-            .order_by(StoryTransition.ts.desc()).limit(SUSTAIN - 1).all()]
-    hit = (not already and a["dominance"] == "reinforcing" and len(prev) == SUSTAIN - 1
-           and all(d == "reinforcing" for d in prev))
+    hit = not already and a["dominance"] == "reinforcing"         # the learned signal fires once: that is the point
     session.add(StoryTransition(sid=sid, ts=pts[-1]["ts"], transition=bool(hit), **a))
     if hit:
         print(f"🌀 Tipping point detected (recorded only)  {sid}  R news {a['r_news']} · talk {a['r_talk']}")

@@ -757,8 +757,10 @@ def board_live(session, now=None, days=14, max_n=12):
     """Narratives for the board (framework step 2): the live ones, most active first, each with the sids of its stories
     that are on the board now, so the page can nest their bets under it. Read-only: nothing here changes bets or scores.
     6 Dec 2026: a narrative is bigger than one company — it is shown only once it showed up in MIN_PLACES places (two
-    brands, or a brand and a story without one). Until then it is one brand's story, and a listed story of it stays
-    with the other single stories on the board."""
+    brands, or a brand and a story without one).
+    13 Dec 2026: stories live inside their narrative — a narrative with one brand so far is shown too when one of its
+    stories is on the board (flagged one_brand), and every narrative holding a listed story is on the board. Listed stories
+    not read yet are listed as waiting; those that carry no narrative go to the checks page (stories_without_narrative)."""
     from db.models import Narrative
     now = now or time.time()
     listed = {sid for (sid,) in session.query(Narrative.sid).filter(Narrative.status == "LISTED").all()}
@@ -772,13 +774,14 @@ def board_live(session, now=None, days=14, max_n=12):
     out = []
     for b in session.query(Belief).filter(Belief.merged_into.is_(None), Belief.retired.is_(None), Belief.last_ts >= now - days * 86400).all():
         x = _summary(session, b, now)
-        if x["places"] < MIN_PLACES:
+        if x["places"] < MIN_PLACES and not by_b.get(b.id):
             continue
         ep = x["epidemic"]
         out.append({k: x[k] for k in ("id", "name", "claim", "action", "family_label", "stories", "last_3d", "prev_3d",
                                       "trend", "brands", "brand_count", "places", "exposed", "per_day_14d")}
                    | {"phase": ep.get("phase"), "r": ep.get("r"), "reliable": ep.get("reliable"), "doubling_days": ep.get("doubling_days"),
                       "half_life_days": ep.get("half_life_days"), "listed_sids": by_b.get(b.id, []),
+                      "one_brand": x["places"] < MIN_PLACES,
                       "emotion": (x.get("emotion") or {}).get("now") if isinstance(x.get("emotion"), dict) else None,
                       "latest": x["carriers"][:3]})
     try:                                  # 12 Dec 2026: the wider wave each narrative travels in (engine/constellations)
@@ -793,10 +796,59 @@ def board_live(session, now=None, days=14, max_n=12):
         session.rollback()
         print(f"⚠️ board waves: {e}")
     rank = {"spreading": 0, "steady": 1, "fading": 2, "dormant": 3}
-    out.sort(key=lambda n: (not n["listed_sids"], rank.get(n["phase"], 4), -n["last_3d"], -n["stories"]))
-    _voice(session, out)
-    return {"narratives": out[:max_n], "now": now, "more": max(0, len(out) - max_n),
-            "more_list": [{"id": n["id"], "name": n.get("headline") or n["name"], "stories": n["stories"]} for n in out[max_n:max_n + 40]]}
+    out.sort(key=lambda n: (not n["listed_sids"], n["one_brand"], rank.get(n["phase"], 4), -n["last_3d"], -n["stories"]))
+    keep = max(max_n, sum(1 for n in out if n["listed_sids"]))       # a narrative with a story on the board is always shown
+    shown, rest = out[:keep], out[keep:]
+    _voice(session, shown)
+    placed = {sid for n in shown for sid in n["listed_sids"]}
+    waiting = sorted(sid for sid in listed - placed if story_state(session, sid) == "waiting")
+    return {"narratives": shown, "now": now, "more": len(rest), "waiting_sids": waiting,
+            "more_list": [{"id": n["id"], "name": n.get("headline") or n["name"], "stories": n["stories"]} for n in rest[:40]]}
+
+
+def story_state(session, sid):
+    """"narrative" (carries one), "none" (read: carries no narrative, or not about US food) or "waiting" (not read yet)."""
+    l = session.query(BeliefLink.belief_id, BeliefLink.assigned, BeliefLink.us).filter(BeliefLink.sid == sid).first()
+    if l is None:
+        return "waiting"
+    if l.belief_id is not None:
+        return "narrative"
+    return "waiting" if l.assigned is None and l.us is None else "none"
+
+
+def story_outcome(snap, status):
+    """How a story on the board ended, in plain words (None while it is live)."""
+    if status == "LISTED":
+        return None
+    if status == "DELISTED":
+        return "removed, stakes returned"
+    b = (snap or {}).get("bet") or {}
+    if b.get("kind") == "tip":
+        return ("went viral" if b.get("viral") else "tipped") if b.get("tipped") else ("blew over" if b.get("viral") else "faded")
+    if b.get("kind") == "cave":
+        return "the brand backed down" if b.get("caved") else "the brand did not back down"
+    if b.get("kind") == "outlets":
+        return "reached its outlets" if (b.get("final_outlets") or 0) >= (b.get("target") or 10 ** 9) else "did not reach its outlets"
+    return "closed"
+
+
+def stories_without_narrative(session, now=None, days=14):
+    """For the checks page: stories on the board now or closed in the last days that carry no narrative (or are not
+    read yet), with how each ended."""
+    from db.models import Narrative
+    now = now or time.time()
+    out = []
+    for n in session.query(Narrative).filter(Narrative.status.in_(["LISTED", "CLOSED", "DELISTED"]),
+                                             (Narrative.status == "LISTED") | (Narrative.closed_at >= now - days * 86400)).all():
+        st = story_state(session, n.sid)
+        if st == "narrative":
+            continue
+        snap = json.loads(n.snapshot or "{}")
+        out.append({"sid": n.sid, "title": n.title, "status": n.status, "state": st, "listed_at": n.listed_at,
+                    "closed_at": n.closed_at, "outcome": story_outcome(snap, n.status),
+                    "viral": bool((snap.get("bet") or {}).get("viral"))})
+    out.sort(key=lambda x: (x["status"] != "LISTED", -(x["closed_at"] or x["listed_at"] or 0)))
+    return out
 
 
 def _voice(session, rows):
@@ -833,10 +885,18 @@ def detail(session, bid, now=None):
     links = _dedupe(session.query(BeliefLink.sid, BeliefLink.ts, BeliefLink.brand, BeliefLink.title, BeliefLink.variant,
                                   BeliefLink.weight).filter(BeliefLink.belief_id.in_(ids)).order_by(BeliefLink.ts.desc()).all())
     from db.models import Narrative
-    sids = [l.sid for l in links]
-    status = dict(session.query(Narrative.sid, Narrative.status).filter(Narrative.sid.in_(sids)).all()) if sids else {}
+    sids = [l.sid for l in links[:60]]
+    status, ended = {}, {}
+    for sid, st, snap in (session.query(Narrative.sid, Narrative.status, Narrative.snapshot)
+                          .filter(Narrative.sid.in_(sids)).all() if sids else []):
+        status[sid] = st
+        try:
+            ended[sid] = story_outcome(json.loads(snap or "{}"), st)
+        except Exception:
+            ended[sid] = None
+    # 13 Dec 2026: the narrative's stories, live and finished, with how each one on the board ended
     x["carriers"] = [{"sid": l.sid, "title": l.title, "brand": l.brand, "ts": l.ts, "variant": l.variant,
-                      "status": status.get(l.sid)} for l in links[:60]]
+                      "status": status.get(l.sid), "outcome": ended.get(l.sid)} for l in links[:60]]
     try:                                             # 13 Dec 2026: how far it has reached, and how fast (engine/reach)
         from engine.reach import curve as _reach
         # facts only (reach, fastest burst, the last 3 days); the page's phase badge stays the one reading of "now"

@@ -82,6 +82,8 @@ class Community(Base):
     updated_ts = Column(Float, nullable=False)
     active     = Column(Integer, nullable=False, default=1)
     us         = Column(Integer, nullable=True)         # 13 Dec 2026: 1 = mostly US people, 0 = another country (left out)
+    world      = Column(String(60), nullable=True)      # 13 Dec 2026: the broad group of people it belongs to
+    world_for  = Column(String(16), nullable=True)      # the set of communities the grouping was made for
 
 
 class CommunityRun(Base):
@@ -483,6 +485,82 @@ def label_pending(session, now, ask, judge, profiles):
     return done
 
 
+# ───────────────────────────── broad groups (13 Dec 2026) ─────────────────────────────
+# Leiden splits one broad crowd into neighbouring circles ("progressive food politics", "progressive politics",
+# "progressive food & politics"), so "reached 8 communities" overstated how far a narrative travelled. The AI puts the
+# communities into a few broad groups of people, reading their names, who they are and how close they sit on the map;
+# pages count the broad groups a narrative reached and show the circles inside each.
+WORLD_V = 1
+_WORLDS = """Communities of social media accounts that post about US food & drink companies. Each: its id, its name, who they
+are, and the communities it sits closest to on the map (they follow the same accounts):
+{items}
+
+Put them into broad groups of people. Communities that are the same kind of people go together, even when their names
+differ a little ("progressive politics" and "progressive food boycotts" are one group). A community unlike the others
+stays alone. Name each group in 2-4 plain words anyone understands (e.g. "Progressive politics", "Cost of living",
+"Food lovers & chefs", "Farmers & ranchers"). Every id exactly once.
+Answer JSON only: {{"groups": [{{"name": "…", "ids": [1, 2]}}]}}"""
+
+
+def _ties(session):
+    run_ = session.query(CommunityRun).order_by(CommunityRun.ts.desc()).first()
+    try:
+        return (json.loads(run_.detail or "{}").get("links") or []) if run_ else []
+    except Exception:
+        return []
+
+
+def group_worlds(session, ask, now=None):
+    """One AI call whenever the set of named communities changed. → how many communities were placed."""
+    cs = [c for c in session.query(Community).filter(Community.active == 1).all() if c.us != 0]
+    if len(cs) < 2:
+        return 0
+    key = _hash([f"{c.id}:{name(c)}" for c in sorted(cs, key=lambda c: c.id)] + [f"w{WORLD_V}"])
+    if all(c.world_for == key for c in cs):
+        return 0
+    near = defaultdict(list)
+    for a, b, t in _ties(session):
+        near[a].append((t, b))
+        near[b].append((t, a))
+    byid = {c.id: c for c in cs}
+    lines = []
+    for c in sorted(cs, key=lambda c: -(c.size or 0)):
+        close = [byid[b] for _, b in sorted(near.get(c.id, []), reverse=True) if b in byid][:3]
+        if c.label and c.label_ok != 0:
+            who = f'"{c.label}" — {c.about or ""}'
+        else:
+            top = [x.get("handle") for x in json.loads(c.top or "[]") if isinstance(x, dict) and x.get("handle")][:5]
+            who = "(no name) — they follow " + (", ".join("@" + h for h in top) or "accounts we could not read")
+        lines.append(f"{c.id}: {who}" + (f" · closest: {', '.join(str(x.id) for x in close)}" if close else ""))
+    res = ask(_WORLDS.format(items="\n".join(lines)), max_tokens=60 + 30 * len(cs))
+    groups = (res or {}).get("groups") if isinstance(res, dict) else None
+    if not isinstance(groups, list):
+        return 0
+    seen = {}
+    for g in groups:
+        nm = str((g or {}).get("name") or "").strip()[:60]
+        for i in (g or {}).get("ids") or []:
+            try:
+                i = int(i)
+            except (TypeError, ValueError):
+                continue
+            if i in byid and i not in seen and nm:
+                seen[i] = nm
+    if len(seen) < len(cs) - max(1, len(cs) // 5):    # a partial answer is not used: asked again next run
+        return 0
+    for c in cs:
+        c.world = seen.get(c.id) or name(c)           # one the AI left out stands alone, under its own name
+        c.world_for = key
+    session.commit()
+    return len(cs)
+
+
+def world_of(c):
+    if c is None:
+        return "scattered"
+    return c.world or name(c)
+
+
 def name(c):
     """What a page shows: the AI name only when the second model did not reject it."""
     if c is None:
@@ -520,6 +598,11 @@ def run(session=None, now=None, fetch=None, profiles=None, ask=None, judge="defa
             from engine.audit import judge as _j, configured
             judge = _j if configured() else None
         out["labelled"] = label_pending(session, now, ask, judge, profiles or _profiles_api)
+        try:
+            out["grouped"] = group_worlds(session, ask, now)
+        except Exception as e:
+            session.rollback()
+            print(f"⚠️ community groups: {e}")
         return out
     finally:
         if own:
@@ -568,11 +651,31 @@ def for_belief(session, ids, days=14, now=None):
     mapped = sum(by.values())
     reach_at = reached(ps, acc)
     rows = [{"id": c, "name": name(cm.get(c)), "about": (cm.get(c).about if cm.get(c) and cm.get(c).label_ok != 0 else None),
+             "world": world_of(cm.get(c)), "named": bool(cm.get(c) and cm.get(c).label and cm.get(c).label_ok != 0),
              "authors": k, "share": round(k / mapped, 3), "reached_at": reach_at.get(c),
              "homophily": cm.get(c).homophily if cm.get(c) else None}
             for c, k in by.most_common()]
+    # 13 Dec 2026: the broad groups of people it reached (circles of the same crowd counted once)
+    wd = {}
+    for r in rows:
+        w = wd.setdefault(r["world"], {"name": r["world"], "authors": 0, "circles": [], "reached_at": None})
+        w["authors"] += r["authors"]
+        w["circles"].append(r["id"])
+        if r["reached_at"] and (w["reached_at"] is None or r["reached_at"] < w["reached_at"]):
+            w["reached_at"] = r["reached_at"]
+    worlds = sorted(wd.values(), key=lambda w: -w["authors"])
+    for w in worlds:
+        w["share"] = round(w["authors"] / mapped, 3) if mapped else 0
+    # for the animation: each mapped person's first post carrying it, oldest first (no names)
+    first = {}
+    for p in ps:
+        if p.did in acc and acc[p.did].community is not None and p.did not in first:
+            first[p.did] = (p.ts, acc[p.did].community)
+    timeline = [{"t": t, "c": c} for t, c in sorted(first.values())]
     bridges = sorted((acc[d] for d in authors if d in acc and (acc[d].bridge or 0) >= 0.5), key=lambda a: -(a.bridge or 0))
     return {"posts": len(ps), "authors": len(authors), "mapped": mapped, "communities": rows,
+            "worlds": worlds, "reached_worlds": sum(1 for w in worlds if w["reached_at"]), "timeline": timeline,
+            "ties": [[a, b, t] for a, b, t in _ties(session) if a in by and b in by],
             "outside_us_left_out": len(allp) - len(acc),
             "reached": len(reach_at), "concentration": rows[0]["share"] if rows else None,
             "crossings": sorted(({"id": c, "name": name(cm.get(c)), "ts": t} for c, t in reach_at.items()), key=lambda x: x["ts"]),

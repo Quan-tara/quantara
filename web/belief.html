@@ -65,6 +65,9 @@ input.u { width: 64px; font: 13px var(--mono); padding: 6px; border-radius: 4px;
 .hist { font-size: 13px; border-left: 3px solid var(--line); padding-left: 8px; color: var(--muted) }
 .hist b { color: var(--text) }
   .wave-name { font-size: 1.15rem; font-weight: 600; text-wrap: balance; }
+.player { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px }
+.player button { font: 700 11px var(--mono); color: var(--text); background: var(--s3); border: 1px solid var(--border); border-radius: 6px; padding: 5px 10px; cursor: pointer }
+.player input[type=range] { flex: 1; min-width: 140px; accent-color: #c4b5fd }
 </style>
 
 <header>
@@ -165,25 +168,26 @@ function lifeChart(c) {
 }
 
 // 13 Dec 2026: the spread chart — everything reached so far (line, top) and the growth per day (bars, bottom) on one time axis
-function reachChart(c) {
-  const n = c.total.length, W = 560, L = 34, R = 8, T1 = 14, H1 = 120, G = 22, H2 = 64, B = 34, H = T1 + H1 + G + H2 + B;
+function reachChart(c, upto) {
+  const n = c.total.length; upto = upto == null ? n - 1 : upto;
+  const W = 560, L = 34, R = 8, T1 = 14, H1 = 120, G = 22, H2 = 64, B = 34, H = T1 + H1 + G + H2 + B;
   const fmt = t => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
   const per = c.unit === "week" ? "week of " : "";
   const mT = Math.max(1, ...c.total), mN = Math.max(1, ...c.new, ...c.smooth);
   const bw = (W - L - R) / n, xc = i => L + i * bw + bw / 2;
   const yT = v => T1 + H1 - (v / mT) * H1, base2 = T1 + H1 + G + H2, yN = v => base2 - (v / mN) * H2;
-  const fi = c.fastest_i;
+  const fi = c.fastest_i != null && c.fastest_i <= upto ? c.fastest_i : null;
   const gap = bw > 6 ? Math.min(3, bw * 0.25) : 0;
-  const bars = c.new.map((v, i) => `<rect x="${L + i * bw + gap / 2}" y="${yN(v)}" width="${Math.max(1, bw - gap)}" height="${Math.max(0, base2 - yN(v))}" rx="${bw > 6 ? 2 : 0}"
+  const bars = c.new.slice(0, upto + 1).map((v, i) => `<rect x="${L + i * bw + gap / 2}" y="${yN(v)}" width="${Math.max(1, bw - gap)}" height="${Math.max(0, base2 - yN(v))}" rx="${bw > 6 ? 2 : 0}"
       fill="${i === fi ? "var(--narr)" : "var(--dim)"}"><title>${per}${fmt(c.starts[i])}: +${v} new (${c.total[i]} so far)</title></rect>`).join("");
-  const pts = c.total.map((v, i) => `${xc(i).toFixed(1)},${yT(v).toFixed(1)}`);
-  const area = `<polygon points="${xc(0).toFixed(1)},${T1 + H1} ${pts.join(" ")} ${xc(n - 1).toFixed(1)},${T1 + H1}" fill="var(--narr)" opacity=".12"/>`;
+  const pts = c.total.slice(0, upto + 1).map((v, i) => `${xc(i).toFixed(1)},${yT(v).toFixed(1)}`);
+  const area = `<polygon points="${xc(0).toFixed(1)},${T1 + H1} ${pts.join(" ")} ${xc(upto).toFixed(1)},${T1 + H1}" fill="var(--narr)" opacity=".12"/>`;
   const line = `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--narr)" stroke-width="2.2" stroke-linejoin="round"/>`;
-  const sm = n > 2 ? `<polyline points="${c.smooth.map((v, i) => `${xc(i).toFixed(1)},${yN(v).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--amber)" stroke-width="1.6" stroke-linejoin="round"/>` : "";
+  const sm = upto > 1 ? `<polyline points="${c.smooth.slice(0, upto + 1).map((v, i) => `${xc(i).toFixed(1)},${yN(v).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--amber)" stroke-width="1.6" stroke-linejoin="round"/>` : "";
   const grid = (y, t) => `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--s3)"/><text x="${L - 6}" y="${y + 3}" text-anchor="end" font-size="10" fill="var(--muted)" font-family="var(--mono)">${t}</text>`;
   const mark = fi == null ? "" : `<line x1="${xc(fi)}" x2="${xc(fi)}" y1="${T1}" y2="${base2}" stroke="var(--narr)" stroke-dasharray="3 3" opacity=".7"/>
       <text x="${Math.min(W - R - 30, Math.max(L + 30, xc(fi)))}" y="${T1 - 3}" text-anchor="middle" font-size="10" fill="var(--narr)" font-family="var(--mono)">fastest</text>`;
-  const dot = `<circle cx="${xc(n - 1)}" cy="${yT(c.total[n - 1])}" r="3.5" fill="var(--narr)"/>`;
+  const dot = `<circle cx="${xc(upto)}" cy="${yT(c.total[upto])}" r="3.5" fill="var(--narr)"/>`;
   const lab = (i, t) => `<text x="${Math.min(W - R - 22, Math.max(L + 22, xc(i)))}" y="${H - 12}" text-anchor="middle" font-size="10" fill="var(--muted)">${t}</text>`;
   const mid = n > 8 ? [Math.round((n - 1) / 3), Math.round(2 * (n - 1) / 3)].filter(i => fi == null || Math.abs(i - fi) > n / 8) : [];
   const labels = lab(0, fmt(c.starts[0])) + mid.map(i => lab(i, fmt(c.starts[i]))).join("") +
@@ -232,20 +236,24 @@ function whoHtml(w) {
   if (!w) return `<div class="empty">No posts carrying it on Bluesky yet.</div>`;
   if (!w.map_ready) return `<div class="empty">${w.authors} people have posted it. The community map is still being built — it needs about 40 people with their follows read.</div>`;
   if (!w.communities.length) return `<div class="empty">${w.authors} people have posted it; none of them is placed on the community map yet.</div>`;
-  const top = w.communities[0];
-  const echo = w.concentration >= 0.7 && w.mapped >= 5;
+  const W_ = w.worlds && w.worlds.length ? w.worlds : w.communities.map(c => ({ name: c.name, authors: c.authors, share: c.share, circles: [c.id], reached_at: c.reached_at }));
+  const byId = Object.fromEntries(w.communities.map(c => [c.id, c]));
+  const top = W_[0], nReached = w.reached_worlds ?? w.reached, echo = top.share >= 0.7 && w.mapped >= 5;
+  const circName = c => c.named === false ? "an unnamed circle" : c.name;
   return `<div style="font-size:13px">${w.authors} people posted it in 14 days; ${w.mapped} of them are on the map.
-      ${echo ? `<b style="color:var(--amber)">${pct(w.concentration)} sit in one community (${esc(top.name)}) — it has not broken out yet.</b>`
-        : w.reached > 1 ? `<b style="color:var(--red)">It has reached ${w.reached} communities.</b>` : ""}</div>
-    <div style="display:grid;gap:5px;max-width:620px">${w.communities.slice(0, 8).map(c =>
-      `<div style="display:grid;grid-template-columns:minmax(0,180px) 1fr 70px;gap:8px;align-items:center;font-size:12px">
-        <span title="${esc(c.about || "")}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(c.name)}</span>
-        <span style="background:var(--s3);border-radius:3px;height:8px;overflow:hidden"><span style="display:block;height:100%;width:${Math.round(c.share * 100)}%;background:var(--narr)"></span></span>
-        <span class="mono">${c.authors} ${c.authors === 1 ? "person" : "people"}</span></div>`).join("")}</div>
-    ${w.crossings.length ? `<div style="font-size:13px">How it travelled: ${w.crossings.map(c => `<b>${esc(c.name)}</b> <span class="muted">${day(c.ts)}</span>`).join(" → ")}</div>` : ""}
+      ${echo ? `<b style="color:var(--amber)">${pct(top.share)} sit in one group of people (${esc(top.name)}) — it has not broken out yet.</b>`
+        : nReached > 1 ? `<b style="color:var(--red)">It has reached ${nReached} different groups of people.</b>` : ""}</div>
+    <div style="display:grid;gap:9px;max-width:620px">${W_.slice(0, 6).map(g => `<div style="display:grid;gap:3px">
+      <div style="display:grid;grid-template-columns:minmax(0,180px) 1fr 88px;gap:8px;align-items:center;font-size:13px">
+        <b style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(g.name)}</b>
+        <span style="background:var(--s3);border-radius:3px;height:8px;overflow:hidden"><span style="display:block;height:100%;width:${Math.round(g.share * 100)}%;background:var(--narr)"></span></span>
+        <span class="mono">${g.authors} ${g.authors === 1 ? "person" : "people"}</span></div>
+      ${g.circles.length > 1 || (byId[g.circles[0]] && circName(byId[g.circles[0]]) !== g.name) ? `<div class="muted" style="font-size:12px;padding-left:10px">${g.circles.map(id => byId[id]).filter(Boolean).map(c =>
+        `<span title="${esc(c.about || "")}">${esc(circName(c))} ${c.authors}</span>`).join(" · ")}</div>` : ""}</div>`).join("")}</div>
+    ${(w.timeline || []).length ? `<div id="who-map"></div>${player("who")}` : ""}
     ${w.bridges.count ? `<div style="font-size:13px">${w.bridges.count} of its carriers sit between communities (bridges)${w.bridges.public.length ? ": " + w.bridges.public.map(b => `@${esc(b.handle)}`).join(", ") : ""}</div>` : ""}
     ${(w.exposure || []).some(e => e.overlap > 0) ? `<div style="font-size:13px">Brand audiences inside these communities: ${w.exposure.filter(e => e.overlap > 0).slice(0, 5).map(e => `<span class="chip">${esc(e.brand)} ${pct(e.overlap)}</span>`).join(" ")}</div>` : ""}
-    <div class="muted" style="font-size:12px">Communities: Bluesky accounts that follow the same accounts, found by Leiden community detection. Private people are never named.</div>`;
+    <div class="muted" style="font-size:12px">How the groups are found: people on Bluesky who follow mostly the same accounts form a circle (Leiden community detection). The AI names each circle from the accounts its members follow and a few of their posts, a second AI model checks the name, and circles of the same kind of people are put into one broad group. Hover a circle to see who they are. Private people are never named.</div>`;
 }
 
 function lifeHtml(l) {
@@ -372,7 +380,8 @@ async function load() {
         <div class="stat"><b>${n.brand_count}</b><span>brands hit</span></div>
       </div>
       ${RC ? `<div class="life-read">${esc(RC.reading)}${(() => { const k = ((n.life_curve || {}).returns || []).length; return k ? ` Came back ${k} time${k === 1 ? "" : "s"} after going quiet for a week or more.` : ""; })()}</div>
-      <div class="chart">${reachChart(RC)}</div>
+      <div class="chart" id="reach-chart">${reachChart(RC)}</div>
+      ${RC.total.length > 2 ? player("reach") : ""}
       <div class="legend"><span><i style="background:var(--narr)"></i>reached so far: news outlets + Bluesky posts</span><span><i style="background:var(--dim)"></i>new each ${RC.unit}</span><span><i style="background:var(--amber)"></i>smoothed (3 ${RC.unit}s)</span>${RC.fastest_i !== null ? `<span><i style="background:var(--narr)"></i>fastest ${RC.unit}</span>` : ""}</div>` : n.life_curve ? `<div class="life-read">${esc(n.life_curve.reading)}</div>` : ""}
       ${RC ? "" : `<div class="chart">${n.life_curve ? lifeChart(n.life_curve) : bars(n.per_day_14d || [])}</div>`}
       ${!RC && n.life_curve ? `<div class="legend">${n.life_curve.peak_i !== null ? `<span><i style="background:var(--narr)"></i>peak</span>` : ""}${(n.life_curve.returns || []).length ? `<span><i style="background:var(--amber)"></i>↺ came back after a quiet week</span>` : ""}<span>stories carrying it per ${n.life_curve.unit}, from its first story to today</span></div>` : ""}
@@ -400,6 +409,77 @@ async function load() {
     </section>`;
   loadBets();
   loadImpact(id);
+  if (RC && RC.total.length > 2) reachPlayer(RC);
+  if (n.carried_by && (n.carried_by.timeline || []).length && n.carried_by.map_ready) whoPlayer(n.carried_by);
+}
+
+// 13 Dec 2026: play the spread back day by day (the chart) and who it reached (the community map)
+const player = k => `<div class="player"><button id="${k}-play" aria-label="Play">▶ Play</button>
+  <input id="${k}-slide" type="range" min="0" max="1000" value="1000" aria-label="Day"><span class="mono" id="${k}-cap"></span></div>`;
+function makePlayer(k, steps, draw) {
+  const btn = $(`#${k}-play`), sl = $(`#${k}-slide`);
+  if (!btn || !sl) return;
+  sl.max = steps - 1; sl.value = steps - 1;
+  let timer = null;
+  const stop = () => { clearInterval(timer); timer = null; btn.textContent = "▶ Play"; };
+  const show = i => { sl.value = i; draw(+i); };
+  btn.onclick = () => {
+    if (timer) return stop();
+    let i = +sl.value >= steps - 1 ? 0 : +sl.value;
+    btn.textContent = "❚❚ Pause"; show(i);
+    timer = setInterval(() => { i++; if (i >= steps) { stop(); return; } show(i); }, Math.max(60, Math.min(450, 9000 / steps)));
+  };
+  sl.oninput = () => { stop(); draw(+sl.value); };
+  draw(steps - 1);
+}
+function reachPlayer(c) {
+  const fmt = t => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  makePlayer("reach", c.total.length, i => {
+    $("#reach-chart").innerHTML = reachChart(c, i);
+    $("#reach-cap").textContent = `${c.unit === "week" ? "week of " : ""}${fmt(c.starts[i])}: ${c.total[i]} reached so far, +${c.new[i]} that ${c.unit}`;
+  });
+}
+
+// the community map: broad groups as soft discs, their circles inside, people lighting up on the day they first posted it
+function whoLayout(w) {
+  const W = 560, worlds = w.worlds.slice(0, 6), nW = worlds.length, cols = Math.min(nW, 3), rows = Math.ceil(nW / cols);
+  const H = rows * 190 + 10, cw = W / cols, pos = {}, discs = [];
+  const byId = Object.fromEntries(w.communities.map(c => [c.id, c]));
+  worlds.forEach((g, gi) => {
+    const cx = cw * (gi % cols) + cw / 2, cy = 190 * Math.floor(gi / cols) + 105, R = Math.min(cw / 2 - 10, 80);
+    discs.push({ g, cx, cy, R });
+    const cs = g.circles.map(id => byId[id]).filter(Boolean), k = cs.length, mx = Math.max(...cs.map(c => c.authors), 1);
+    cs.forEach((c, j) => {
+      const a = -Math.PI / 2 + j * 2 * Math.PI / k, rr = k === 1 ? 0 : R * (k > 4 ? 0.58 : 0.5);
+      pos[c.id] = { x: cx + rr * Math.cos(a), y: cy + rr * Math.sin(a), r: Math.max(9, (k === 1 ? R * 0.7 : R * (k > 4 ? 0.3 : 0.4)) * Math.sqrt(c.authors / mx)), c };
+    });
+  });
+  return { W, H, pos, discs };
+}
+function whoPlayer(w) {
+  const L = whoLayout(w), t0 = w.timeline[0].t, t1 = Math.max(Date.now() / 1000, w.timeline[w.timeline.length - 1].t);
+  const step = 6 * 3600, steps = Math.max(2, Math.ceil((t1 - t0) / step) + 1);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const dots = w.timeline.map(p => { const q = L.pos[p.c]; if (!q) return null;
+    const a = rnd() * 2 * Math.PI, d = Math.sqrt(rnd()) * q.r * 0.8; return { t: p.t, c: p.c, x: q.x + d * Math.cos(a), y: q.y + d * Math.sin(a) }; }).filter(Boolean);
+  const order = [...w.crossings].sort((a, b) => a.ts - b.ts);
+  const fmt = t => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const draw = i => {
+    const now = t0 + i * step, lit = dots.filter(d => d.t <= now), cnt = {};
+    lit.forEach(d => cnt[d.c] = (cnt[d.c] || 0) + 1);
+    const done = order.filter(x => x.ts <= now && L.pos[x.id]);
+    const lines = done.slice(1).map((x, j) => { const a = L.pos[done[j].id], b = L.pos[x.id];
+      return `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="var(--narr)" stroke-width="1.6" stroke-dasharray="4 3" opacity=".8"/>`; }).join("");
+    const discs = L.discs.map(D => `<circle cx="${D.cx}" cy="${D.cy}" r="${D.R}" fill="var(--s2)" stroke="var(--border)"/>
+      <text x="${D.cx}" y="${D.cy - D.R - 6}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text)">${esc(D.g.name)}</text>`).join("");
+    const circles = Object.values(L.pos).map(q => { const k = cnt[q.c.id] || 0, on = done.some(x => x.id === q.c.id);
+      return `<circle cx="${q.x}" cy="${q.y}" r="${q.r}" fill="var(--narr)" fill-opacity="${k ? 0.12 + 0.25 * Math.min(1, k / q.c.authors) : 0.04}" stroke="${on ? "var(--narr)" : "var(--dim)"}" stroke-width="${on ? 1.6 : 1}"><title>${esc(q.c.name)}${q.c.about ? " — " + esc(q.c.about) : ""}: ${k} of ${q.c.authors} people so far</title></circle>`; }).join("");
+    const pts = lit.map(d => `<circle cx="${d.x.toFixed(1)}" cy="${d.y.toFixed(1)}" r="2.6" fill="var(--narr)"/>`).join("");
+    $("#who-map").innerHTML = `<svg viewBox="0 0 ${L.W} ${L.H}" width="100%" style="max-width:${L.W}px;display:block" role="img" aria-label="Which groups of people it reached, day by day">${discs}${lines}${circles}${pts}</svg>`;
+    const groups = new Set(done.map(x => (w.communities.find(c => c.id === x.id) || {}).world));
+    $("#who-cap").textContent = `${fmt(now)}: ${lit.length} ${lit.length === 1 ? "person" : "people"} · reached ${groups.size} group${groups.size === 1 ? "" : "s"}`;
+  };
+  makePlayer("who", steps, draw);
 }
 
 async function loadImpact(id) {

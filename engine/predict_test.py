@@ -423,6 +423,14 @@ def _sh(name):
     return fn
 
 
+def _cx(name):
+    """A test from engine/complexity_tests (complexity science, 13 Dec 2026)."""
+    def fn(session, now):
+        from engine import complexity_tests
+        return getattr(complexity_tests, name)(session, now)
+    return fn
+
+
 def build(session, now=None):
     now = now or time.time()
     out = {"ts": now, "note": ("Does it predict? Each test freezes what the site said at a moment and counts what happened "
@@ -431,7 +439,12 @@ def build(session, now=None):
                     ("constellations", test_constellations), ("narrative_bets", test_narrative_bets),
                     ("shiller_4_impact_over_time", _sh("test_impact_over_time")),
                     ("shiller_5_truth_not_enough", _sh("test_truth_not_enough")),
-                    ("shiller_6_repetition", _sh("test_repetition"))):
+                    ("shiller_6_repetition", _sh("test_repetition")),
+                    ("complexity_feedback_loop", _cx("test_feedback_loop")),
+                    ("complexity_path_brands", _cx("test_path_brands")),
+                    ("complexity_path_narratives", _cx("test_path_narratives")),
+                    ("complexity_tipping_detector", _cx("test_tipping_detector")),
+                    ("complexity_coevolution", _cx("test_coevolution"))):
         try:
             out[key] = fn(session, now)
         except Exception as e:
@@ -457,7 +470,8 @@ def run(session=None, now=None, force=False):
         last = s.query(PredictTest.ts, PredictTest.report).order_by(PredictTest.ts.desc()).first()
         # a test added since the last run (12 Dec 2026: constellations) runs at once rather than the next day
         fresh = last and all(k in json.loads(last[1] or "{}") for k in ("constellations", "shiller_4_impact_over_time",
-                                                                      "shiller_5_truth_not_enough", "shiller_6_repetition"))
+                                                                      "shiller_5_truth_not_enough", "shiller_6_repetition",
+                                                                      "complexity_coevolution"))
         if not force and last and fresh and now - last[0] < EVERY_S:
             return None
     finally:

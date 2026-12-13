@@ -216,6 +216,40 @@ function renderOutlook() {
     <div class="sub">Under 35 calm · 35–60 watch · over 60 pressure building. Parts without data are left out.</div>`;
 }
 
+// 13 Dec 2026: the narratives around a brand as three rings — carrying it (inner), travelling with those (middle),
+// close in meaning but not on it yet (outer). Numbered dots; the list underneath names them.
+const RING = [{ k: "carries", label: "carrying your brand", c: "var(--red)" },
+              { k: "travels", label: "travelling with those", c: "var(--amber)" },
+              { k: "near", label: "close, not on you yet", c: "var(--muted)" }];
+const ringOf = how => how === "carries it" ? 0 : (how || "").startsWith("travels with") ? 1 : 2;
+function brandRings(brand, nx) {
+  const items = nx.slice(0, 12).map(x => ({ ...x, ring: ringOf(x.how) })).sort((a, b) => a.ring - b.ring || b.stories_7d - a.stories_7d);
+  const W = 300, c = W / 2, radii = [52, 92, 132], mx = Math.max(1, ...items.map(x => x.stories_7d || 0));
+  let dots = "";
+  [0, 1, 2].forEach(r => {
+    const on = items.filter(x => x.ring === r), off = r * 0.6;
+    on.forEach((x, j) => {
+      const a = -Math.PI / 2 + off + j * 2 * Math.PI / on.length, px = c + radii[r] * Math.cos(a), py = c + radii[r] * Math.sin(a);
+      const rr = 9 + 7 * Math.sqrt((x.stories_7d || 0) / mx), n = items.indexOf(x) + 1;
+      dots += `<g><circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="${rr.toFixed(1)}" fill="${RING[r].c}"/>
+        <text x="${px.toFixed(1)}" y="${(py + 4).toFixed(1)}" text-anchor="middle" font-size="11" font-weight="700" fill="#0f1320" font-family="var(--mono)">${n}</text>
+        <title>${esc(x.name)} · ${esc(x.how)} · ${x.stories_7d} stories this week</title></g>`;
+    });
+  });
+  const rings = radii.map(r => `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="var(--s3)" stroke-dasharray="3 4"/>`).join("");
+  const svg = `<svg viewBox="0 0 ${W} ${W}" width="100%" style="max-width:${W}px;display:block" role="img" aria-label="Narratives around ${esc(brand)}">
+    ${rings}<circle cx="${c}" cy="${c}" r="26" fill="var(--s3)"/><text x="${c}" y="${c + 4}" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text)">${esc(brand.length > 12 ? brand.slice(0, 11) + "…" : brand)}</text>${dots}</svg>`;
+  const legend = RING.filter((_, r) => items.some(x => x.ring === r)).map(R => `<span><i style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${R.c};margin-right:5px"></i>${R.label}</span>`).join(" · ");
+  const tag = x => { if (x.ring === 0) return "on your brand"; if (x.ring === 2) return "close, not on you yet";
+    const m = (x.how || "").match(/“(.*)”/), j = m ? items.findIndex(y => y.name === m[1]) : -1;
+    return j >= 0 ? `travels with #${j + 1}` : "travels with one on you"; };
+  const list = items.map((x, i) => `<div class="li"><a href="/n/${x.id}">${i + 1}. “${esc(x.name)}”</a><div class="m"><span class="tag ${x.ring === 0 ? "hot" : ""}">${esc(tag(x))}</span>
+      <span>${x.stories_7d} stories this week</span>${x.damage_20d != null ? `<span>cost brands ${x.damage_20d > 0 ? "+" : ""}${x.damage_20d.toFixed(1)}% vs market in 20 days</span>` : ""}
+      ${x.audience_overlap ? `<span>${Math.round(x.audience_overlap * 100)}% of your audience in its communities</span>` : ""}</div></div>`).join("");
+  return `<div class="sub" style="margin-top:4px">Narratives around ${esc(brand)}: <span style="font-size:12px">${legend}</span></div>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px;align-items:start">${svg}<div class="list">${list}</div></div>`;
+}
+
 async function renderYou() {
   const sector = $("#sector").value, brand = $("#brand").value.trim(), el = $("#you");
   $("#you-tag").textContent = brand || sector || "all food";
@@ -227,10 +261,7 @@ async function renderYou() {
   const sp = d.spots;
   const spotLine = sp && sp.spotters ? `<div class="sub">🔍 <b class="${sp.open ? "watch" : ""}">${sp.spotters} player${sp.spotters === 1 ? "" : "s"}</b> spotted trouble brewing at ${esc(brand)} in the last 14 days${sp.card_sid ? ` · <a href="/story/${encodeURIComponent(sp.card_sid)}">see why</a>` : ""}</div>` : "";
   const nx = d.narratives && d.narratives.narratives;
-  const narrLine = nx && nx.length ? `<div class="sub" style="margin-top:4px">Narratives around ${esc(brand)}:</div><div class="list">${nx.slice(0, 5).map(x =>
-    `<div class="li"><a href="/n/${x.id}">“${esc(x.name)}”</a><div class="m"><span class="tag ${x.how === "carries it" ? "hot" : ""}">${esc(x.how)}</span>
-      <span>${x.stories_7d} stories this week</span>${x.damage_20d != null ? `<span>cost brands ${x.damage_20d > 0 ? "+" : ""}${x.damage_20d.toFixed(1)}% vs market in 20 days</span>` : ""}
-      ${x.audience_overlap ? `<span>${Math.round(x.audience_overlap * 100)}% of your audience in its communities</span>` : ""}</div></div>`).join("")}</div>` : "";
+  const narrLine = nx && nx.length ? brandRings(brand, nx) : "";
   const L = d.loss && d.loss.estimate, T = (d.loss && d.loss.test) || {};
   const pc = v => v == null ? "–" : (v > 0 ? "+" : "") + Number(v).toFixed(1) + "%";
   const RESP = { none: "no response yet", deny: "denied it", diminish: "played it down", rebuild: "apologised / fixed it", bolster: "pointed to its record", attack: "attacked the accuser" };

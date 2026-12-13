@@ -1980,7 +1980,25 @@ def api_network_constellation(days: int = 7):
 
 @app.get("/network")
 def serve_network():
+    """Narratives that travel together, as cards (13 Dec 2026)."""
     return FileResponse(os.path.join(os.path.dirname(__file__), "network.html"))
+
+
+@app.get("/network/full")
+def serve_network_full():
+    """The full map of every narrative, story and brand — kept for the checks (13 Dec 2026)."""
+    return FileResponse(os.path.join(os.path.dirname(__file__), "network_full.html"))
+
+
+@app.get("/api/constellations")
+def api_constellations():
+    """The groups of narratives travelling together, for /network (engine/constellations.page)."""
+    from engine.constellations import page
+    session = SessionLocal()
+    try:
+        return page(session)
+    finally:
+        session.close()
 
 
 @app.get("/api/story/{sid}/makeup")

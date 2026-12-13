@@ -164,6 +164,40 @@ function lifeChart(c) {
   </svg>`;
 }
 
+// 13 Dec 2026: the spread chart — everything reached so far (line, top) and the growth per day (bars, bottom) on one time axis
+function reachChart(c) {
+  const n = c.total.length, W = 560, L = 34, R = 8, T1 = 14, H1 = 120, G = 22, H2 = 64, B = 34, H = T1 + H1 + G + H2 + B;
+  const fmt = t => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const per = c.unit === "week" ? "week of " : "";
+  const mT = Math.max(1, ...c.total), mN = Math.max(1, ...c.new, ...c.smooth);
+  const bw = (W - L - R) / n, xc = i => L + i * bw + bw / 2;
+  const yT = v => T1 + H1 - (v / mT) * H1, base2 = T1 + H1 + G + H2, yN = v => base2 - (v / mN) * H2;
+  const fi = c.fastest_i;
+  const gap = bw > 6 ? Math.min(3, bw * 0.25) : 0;
+  const bars = c.new.map((v, i) => `<rect x="${L + i * bw + gap / 2}" y="${yN(v)}" width="${Math.max(1, bw - gap)}" height="${Math.max(0, base2 - yN(v))}" rx="${bw > 6 ? 2 : 0}"
+      fill="${i === fi ? "var(--narr)" : "var(--dim)"}"><title>${per}${fmt(c.starts[i])}: +${v} new (${c.total[i]} so far)</title></rect>`).join("");
+  const pts = c.total.map((v, i) => `${xc(i).toFixed(1)},${yT(v).toFixed(1)}`);
+  const area = `<polygon points="${xc(0).toFixed(1)},${T1 + H1} ${pts.join(" ")} ${xc(n - 1).toFixed(1)},${T1 + H1}" fill="var(--narr)" opacity=".12"/>`;
+  const line = `<polyline points="${pts.join(" ")}" fill="none" stroke="var(--narr)" stroke-width="2.2" stroke-linejoin="round"/>`;
+  const sm = n > 2 ? `<polyline points="${c.smooth.map((v, i) => `${xc(i).toFixed(1)},${yN(v).toFixed(1)}`).join(" ")}" fill="none" stroke="var(--amber)" stroke-width="1.6" stroke-linejoin="round"/>` : "";
+  const grid = (y, t) => `<line x1="${L}" x2="${W - R}" y1="${y}" y2="${y}" stroke="var(--s3)"/><text x="${L - 6}" y="${y + 3}" text-anchor="end" font-size="10" fill="var(--muted)" font-family="var(--mono)">${t}</text>`;
+  const mark = fi == null ? "" : `<line x1="${xc(fi)}" x2="${xc(fi)}" y1="${T1}" y2="${base2}" stroke="var(--narr)" stroke-dasharray="3 3" opacity=".7"/>
+      <text x="${Math.min(W - R - 30, Math.max(L + 30, xc(fi)))}" y="${T1 - 3}" text-anchor="middle" font-size="10" fill="var(--narr)" font-family="var(--mono)">fastest</text>`;
+  const dot = `<circle cx="${xc(n - 1)}" cy="${yT(c.total[n - 1])}" r="3.5" fill="var(--narr)"/>`;
+  const lab = (i, t) => `<text x="${Math.min(W - R - 22, Math.max(L + 22, xc(i)))}" y="${H - 12}" text-anchor="middle" font-size="10" fill="var(--muted)">${t}</text>`;
+  const mid = n > 8 ? [Math.round((n - 1) / 3), Math.round(2 * (n - 1) / 3)].filter(i => fi == null || Math.abs(i - fi) > n / 8) : [];
+  const labels = lab(0, fmt(c.starts[0])) + mid.map(i => lab(i, fmt(c.starts[i]))).join("") +
+    (fi != null && fi > 1 && fi < n - 2 ? lab(fi, fmt(c.starts[fi])) : "") + lab(n - 1, "today");
+  return `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:${W}px" role="img" aria-label="How far the narrative has reached, and how much it grew each ${c.unit}">
+    ${grid(T1, mT)}${grid(T1 + H1, 0)}
+    <text x="${L + 2}" y="${T1 + 12}" font-size="10" fill="var(--muted)">reached so far</text>
+    ${area}${line}${dot}
+    ${grid(base2 - H2, Math.round(mN))}<line x1="${L}" x2="${W - R}" y1="${base2}" y2="${base2}" stroke="var(--border)"/>
+    <text x="${L + 2}" y="${base2 - H2 + 12}" font-size="10" fill="var(--muted)">new each ${c.unit}</text>
+    ${bars}${sm}${mark}${labels}
+  </svg>`;
+}
+
 const arrow = t => t === "rising" ? ` <span style="color:var(--red)" title="rising">▲</span>` : t === "falling" ? ` <span style="color:var(--green)" title="falling">▼</span>` : "";
 const MORAL = { care: "harm to people", fairness: "fairness and greed", loyalty: "loyalty", authority: "rules and regulators", sanctity: "purity and contamination", liberty: "freedom of choice" };
 
@@ -277,6 +311,7 @@ async function load() {
   document.title = `${n.headline || n.name} — Quantara`;
   const ep = n.epidemic || {}, em = n.emotion && n.emotion.now, life = n.life || {}, cel = n.celebrity || {};
   const few = ep.reliable === false || (n.last_3d || 0) + (n.prev_3d || 0) < 4;   // too young or too few stories: no trend
+  const RC = n.reach_curve && (n.reach_curve.total || []).length ? n.reach_curve : null;
   const phase = few ? (ep.phase === "dormant" ? "quiet" : "new") : { spreading: "spreading", steady: "steady", fading: "fading", dormant: "quiet" }[ep.phase] || "new";
   const pace = few ? "too few stories for a trend yet" : ep.doubling_days ? `doubles every ${ep.doubling_days} days` : ep.half_life_days ? `halves every ${ep.half_life_days} days` : "no clear direction yet";
   $("#main").innerHTML = `
@@ -331,13 +366,15 @@ async function load() {
       <span class="lbl">How it spreads</span>
       <div class="stats">
         <div class="stat"><b>${n.stories}</b><span>stories carrying it</span></div>
-        <div class="stat"><b>${n.last_3d}</b><span>in the last 3 days (${n.prev_3d} the 3 days before)</span></div>
+        <div class="stat"><b>${n.last_3d}</b><span>new stories in the last 3 days (${n.prev_3d} the 3 days before)</span></div>
         <div class="stat"><b>${esc(phase)}</b><span>${esc(pace)}</span></div>
         <div class="stat"><b>${n.brand_count}</b><span>brands hit</span></div>
       </div>
-      ${n.life_curve ? `<div class="life-read">${esc(n.life_curve.reading)}</div>` : ""}
-      <div class="chart">${n.life_curve ? lifeChart(n.life_curve) : bars(n.per_day_14d || [])}</div>
-      ${n.life_curve ? `<div class="legend">${n.life_curve.peak_i !== null ? `<span><i style="background:var(--narr)"></i>peak</span>` : ""}${(n.life_curve.returns || []).length ? `<span><i style="background:var(--amber)"></i>↺ came back after a quiet week</span>` : ""}<span>stories carrying it per ${n.life_curve.unit}, from its first story to today</span></div>` : ""}
+      ${RC ? `<div class="life-read">${esc(RC.reading)}${(() => { const k = ((n.life_curve || {}).returns || []).length; return k ? ` Came back ${k} time${k === 1 ? "" : "s"} after going quiet for a week or more.` : ""; })()}</div>
+      <div class="chart">${reachChart(RC)}</div>
+      <div class="legend"><span><i style="background:var(--narr)"></i>reached so far: news outlets + Bluesky posts</span><span><i style="background:var(--dim)"></i>new each ${RC.unit}</span><span><i style="background:var(--amber)"></i>smoothed (3 ${RC.unit}s)</span>${RC.fastest_i !== null ? `<span><i style="background:var(--narr)"></i>fastest ${RC.unit}</span>` : ""}</div>` : n.life_curve ? `<div class="life-read">${esc(n.life_curve.reading)}</div>` : ""}
+      ${RC ? "" : `<div class="chart">${n.life_curve ? lifeChart(n.life_curve) : bars(n.per_day_14d || [])}</div>`}
+      ${!RC && n.life_curve ? `<div class="legend">${n.life_curve.peak_i !== null ? `<span><i style="background:var(--narr)"></i>peak</span>` : ""}${(n.life_curve.returns || []).length ? `<span><i style="background:var(--amber)"></i>↺ came back after a quiet week</span>` : ""}<span>stories carrying it per ${n.life_curve.unit}, from its first story to today</span></div>` : ""}
     </section>
 
     ${n.variants && n.variants.length ? `<section class="panel"><span class="lbl">How it mutates — the new twist each story adds</span>

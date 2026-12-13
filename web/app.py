@@ -1820,6 +1820,12 @@ def api_audit():
         except Exception as e:
             session.rollback()
             out["index_moves"] = {"error": str(e)[:120]}
+        try:                                         # 13 Dec 2026: outlets per story per day, for the spread charts
+            from engine.reach import status as reach_status
+            out["narrative_reach"] = reach_status(session)
+        except Exception as e:
+            session.rollback()
+            out["narrative_reach"] = {"error": str(e)[:120]}
         try:                                         # 12 Dec 2026: where the background collector is right now
             from engine.narrative_index import collector_status
             out["collector"] = collector_status()

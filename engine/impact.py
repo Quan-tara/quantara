@@ -88,6 +88,7 @@ class ResponseEvent(Base):
     before7    = Column(Integer, nullable=True)         # stories carrying the narrative in the 7 days before / after
     after7     = Column(Integer, nullable=True)
     used       = Column(String(8), nullable=True)
+    v          = Column(Integer, nullable=True)         # RESP_V that read it
 
 
 class NarrativeIndexTick(Base):
@@ -328,8 +329,14 @@ def _ids(session, bid):
 
 
 # ───────────────────────────── responses (Shiller #5, SCCT) ─────────────────────────────
+RESP_V = 2   # 13 Dec 2026: only the company the news is about counts — a senator's letter, a regulator or an industry
+             # group was read as a "company response" (Warren → RFK Jr., the hemp industry on a ban)
 _RESP = """For each news headline, is it:
-- "company": the company itself responding (apology, denial, explanation, fix, compensation, counter-attack),
+- "company": the company the news is about — a food or drink company, its CEO or official spokesperson — itself
+  responding to criticism or trouble about IT (apology, denial, explanation, fix, compensation, counter-attack).
+  NOT a company: politicians, senators, regulators and agencies (FDA, USDA, FTC), courts, unions, industry groups or
+  associations, analysts, other companies commenting, customers or influencers. A company announcing news that is not an
+  answer to criticism is "none".
 - "correction": a correction, debunk or fact-check of a claim,
 - "none": neither.
 For "company" also the response type: deny (no problem / not us), diminish (minor, not our fault), rebuild (apology, fix,
@@ -360,10 +367,40 @@ def _dedupe_responses(session):
     return gone
 
 
+def _reread_responses(session, ask=None):
+    """Responses and corrections read with an older prompt are read again with the current one, a batch per run."""
+    rows = (session.query(ResponseEvent).filter(ResponseEvent.kind != "none",
+                                                (ResponseEvent.v.is_(None)) | (ResponseEvent.v != RESP_V))
+            .limit(RESP_BATCH).all())
+    if not rows:
+        return 0
+    if ask is None:
+        from engine.narratives import ask_json as ask
+    try:
+        res = ask(_RESP.format(items="\n".join(f"{i + 1}. {(r.title or '')[:200]}" for i, r in enumerate(rows))),
+                  max_tokens=40 + 25 * len(rows))
+    except Exception:
+        res = None
+    got = (res or {}).get("r") if isinstance(res, dict) else None
+    if not isinstance(got, dict):
+        return 0
+    for i, r in enumerate(rows):
+        x = got.get(str(i + 1))
+        if not isinstance(x, dict):
+            continue
+        r.kind = x.get("kind") if x.get("kind") in ("company", "correction", "none") else "none"
+        r.strategy = (x.get("strategy") if r.kind == "company" and
+                      x.get("strategy") in ("deny", "diminish", "rebuild", "bolster", "attack") else None)
+        r.v = RESP_V
+    session.commit()
+    return len(rows)
+
+
 def read_responses(session, now=None, ask=None):
     from engine import beliefs as B
     now = now or time.time()
     _dedupe_responses(session)
+    _reread_responses(session, ask)
     seen = {s for (s,) in session.query(ResponseEvent.sid).all()}
     seen_t = {_tkey(t) for (t,) in session.query(ResponseEvent.title).all()}
     links, batch_t = [], set()
@@ -397,7 +434,7 @@ def read_responses(session, now=None, ask=None):
             st = x.get("strategy") if kind == "company" and x.get("strategy") in ("deny", "diminish", "rebuild", "bolster", "attack") else None
             rb = B._resolve(session, l.belief_id)
             session.add(ResponseEvent(sid=l.sid, belief_id=rb.id if rb else l.belief_id, brand=l.brand, kind=kind,
-                                      strategy=st, title=(l.title or "")[:240], ts=l.ts))
+                                      strategy=st, title=(l.title or "")[:240], ts=l.ts, v=RESP_V))
             done += 1
         session.commit()
     # did the narrative grow or fade in the 7 days after? (read once the 7 days have passed)

@@ -50,6 +50,8 @@ class SwitchCost(Base):
     why    = Column(String(200), nullable=True)
     second = Column(String(8), nullable=True)            # the second model's level (audit)
     ts     = Column(Float, nullable=False)
+    facts  = Column(Text, nullable=True)                 # 13 Dec 2026: the checkable facts the level is computed from
+    v      = Column(Integer, nullable=True)              # SWITCH_V that read it
 
 
 class HistResponse(Base):
@@ -59,6 +61,7 @@ class HistResponse(Base):
     episode_id = Column(Integer, primary_key=True)
     strategy   = Column(String(10), nullable=False)      # deny … attack | none
     ts         = Column(Float, nullable=False)
+    v          = Column(Integer, nullable=True)          # engine/impact.RESP_V that read it
 
 
 class LossEstimate(Base):
@@ -77,12 +80,29 @@ class LossEstimate(Base):
 
 
 # ───────────────────────────── switching costs (read once per brand) ─────────────────────────────
-_SWITCH = """How easily can a customer of each US food & drink brand switch to another brand if they turn against it?
-low = many close substitutes, nothing lost by switching (another burger chain, another soda);
-medium = some habit, loyalty program or convenience keeps them;
-high = hard to replace (a paid membership, often the only store nearby, a product nobody makes the same way).
+SWITCH_V = 2      # 13 Dec 2026: facts, not an opinion — the two models agreed on only 55% of the levels they guessed
+_SWITCH = """Facts about each US food & drink brand, as a customer who turns against it would meet them:
+membership  = a paid membership or subscription keeps customers (true / false)
+loyalty     = a loyalty or rewards program most regulars use (true / false)
+substitutes = how many close alternatives most customers have within easy reach: "many", "few" or "none"
+only_nearby = for many customers it is the only such store or restaurant nearby (true / false)
+unique      = the product is hard to get the same anywhere else (true / false)
 {items}
-Answer JSON only: {{"r": {{"1": {{"level": "low", "why": "max 12 words"}}}}}}"""
+Answer JSON only: {{"r": {{"1": {{"membership": false, "loyalty": true, "substitutes": "many", "only_nearby": false,
+"unique": false}}}}}}"""
+
+
+def level_of(f):
+    """The switching-cost level computed from the facts, the same rule for both models: high = something real keeps
+    customers (a membership, the only option nearby, a product with no close copy); low = many close alternatives and
+    nothing keeping them; medium = the rest."""
+    if not isinstance(f, dict) or f.get("substitutes") not in ("many", "few", "none"):
+        return None
+    if f.get("membership") is True or f.get("only_nearby") is True or (f.get("unique") is True and f["substitutes"] != "many"):
+        return "high"
+    if f["substitutes"] == "many" and f.get("loyalty") is not True and f.get("unique") is not True:
+        return "low"
+    return "medium"
 
 
 def _listed_brands():
@@ -92,8 +112,8 @@ def _listed_brands():
 
 def read_switching(session, now=None, ask=None):
     now = now or time.time()
-    have = {b for (b,) in session.query(SwitchCost.brand).all()}
-    todo = [b for b in _listed_brands() if b not in have][:SWITCH_BATCH]
+    rows = {r.brand: r for r in session.query(SwitchCost).all()}
+    todo = [b for b in _listed_brands() if b not in rows or rows[b].v != SWITCH_V][:SWITCH_BATCH]
     if not todo:
         return 0
     if ask is None:
@@ -105,9 +125,20 @@ def read_switching(session, now=None, ask=None):
     n = 0
     for i, b in enumerate(todo):
         x = r.get(str(i + 1))
-        if isinstance(x, dict) and x.get("level") in LEVELS:
-            session.add(SwitchCost(brand=b, level=x["level"], why=str(x.get("why") or "")[:200] or None, ts=now))
-            n += 1
+        lv = level_of(x)
+        if lv is None:
+            continue
+        facts = {k: x.get(k) for k in ("membership", "loyalty", "substitutes", "only_nearby", "unique")}
+        why = ", ".join(w for w, on in (("paid membership", facts["membership"]), ("loyalty program", facts["loyalty"]),
+                                        (f"{facts['substitutes']} close alternatives", True),
+                                        ("often the only one nearby", facts["only_nearby"]),
+                                        ("hard to copy", facts["unique"])) if on is True)
+        row = rows.get(b)
+        if row is None:
+            row = SwitchCost(brand=b, ts=now)
+            session.add(row)
+        row.level, row.why, row.facts, row.v, row.second, row.ts = lv, why[:200], json.dumps(facts), SWITCH_V, None, now
+        n += 1
     session.commit()
     return n
 
@@ -115,7 +146,7 @@ def read_switching(session, now=None, ask=None):
 def switching_check(session, now, judge):
     """Second model: the same question for a sample of brands; agreement on the level."""
     import random
-    rows = [r for r in session.query(SwitchCost).filter(SwitchCost.second.is_(None)).all()]
+    rows = [r for r in session.query(SwitchCost).filter(SwitchCost.second.is_(None)).all() if r.v == SWITCH_V]
     random.shuffle(rows)
     rows = rows[:15]
     if not rows:
@@ -127,14 +158,14 @@ def switching_check(session, now, judge):
     n = agree = 0
     bad = []
     for i, r in enumerate(rows):
-        x = got.get(str(i + 1))
-        if not isinstance(x, dict) or x.get("level") not in LEVELS:
+        lv = level_of(got.get(str(i + 1)))
+        if lv is None:
             continue
         n += 1
-        r.second = x["level"]
-        agree += x["level"] == r.level
-        if x["level"] != r.level:
-            bad.append({"brand": r.brand, "first": r.level, "second": x["level"]})
+        r.second = lv
+        agree += lv == r.level
+        if lv != r.level:
+            bad.append({"brand": r.brand, "first": r.level, "second": lv})
     session.commit()
     return n, agree, bad
 
@@ -152,13 +183,15 @@ _hr_day = {"d": None, "n": 0}
 
 def read_hist_responses(session, now=None, ask=None):
     from engine.news_history import HistEpisode
-    from engine.impact import _RESP
+    from engine.impact import _RESP, RESP_V
     now = now or time.time()
     d = time.strftime("%Y-%m-%d", time.gmtime(now))
     _day = _hr_day
     if _day["d"] != d:
         _day.update(d=d, n=0)
-    done = {i for (i,) in session.query(HistResponse.episode_id).all()}
+    old_rows = {h.episode_id: h for h in session.query(HistResponse).all()}
+    # read again: a response found by an older, looser prompt ("none" stays "none" — the new prompt only removes)
+    done = {i for i, h in old_rows.items() if h.strategy == "none" or h.v == RESP_V}
     eps = [e for e in session.query(HistEpisode).filter(HistEpisode.status == "OK", HistEpisode.ab20.isnot(None),
                                                          HistEpisode.titles.isnot(None)).all()
            if e.id not in done and json.loads(e.titles or "[]")]
@@ -178,7 +211,11 @@ def read_hist_responses(session, now=None, ask=None):
             if not isinstance(x, dict):
                 continue
             st = x.get("strategy") if x.get("kind") == "company" and x.get("strategy") in STRATEGIES else "none"
-            session.add(HistResponse(episode_id=e.id, strategy=st, ts=now))
+            h = old_rows.get(e.id)
+            if h is None:
+                session.add(HistResponse(episode_id=e.id, strategy=st, ts=now, v=RESP_V))
+            else:
+                h.strategy, h.ts, h.v = st, now, RESP_V
             read += 1
         session.commit()
     return read

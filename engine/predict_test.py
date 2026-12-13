@@ -439,6 +439,14 @@ def _css(name):
     return fn
 
 
+def _mn(name):
+    """A test from engine/meaning_tests (meaning and transmission, 13 Dec 2026)."""
+    def fn(session, now):
+        from engine import meaning_tests
+        return getattr(meaning_tests, name)(session, now)
+    return fn
+
+
 def _tip_signal(session, now):
     """13 Dec 2026: the tipping signal learned on earlier days and judged on later ones (engine/tipping_signal); a fit
     that holds up on the later days becomes the live detector's rule."""
@@ -465,7 +473,11 @@ def build(session, now=None):
                     ("css_crossing", _css("test_crossing")),
                     ("css_complex_contagion", _css("test_complex_contagion")),
                     ("css_echo_chambers", _css("test_echo_chambers")),
-                    ("complexity_tipping_signal", _tip_signal)):
+                    ("complexity_tipping_signal", _tip_signal),
+                    ("meaning_spreading", _mn("test_meaning_spread")),
+                    ("meaning_damage", _mn("test_meaning_damage")),
+                    ("transmission_crisis_responses", _mn("test_crisis_responses")),
+                    ("transmission_switching_costs", _mn("test_switching"))):
         try:
             out[key] = fn(session, now)
         except Exception as e:
@@ -493,7 +505,8 @@ def run(session=None, now=None, force=False):
         fresh = last and all(k in json.loads(last[1] or "{}") for k in ("constellations", "shiller_4_impact_over_time",
                                                                       "shiller_5_truth_not_enough", "shiller_6_repetition",
                                                                       "complexity_coevolution", "css_echo_chambers",
-                                                                      "complexity_tipping_signal"))
+                                                                      "complexity_tipping_signal",
+                                                                      "transmission_switching_costs"))
         if not force and last and fresh and now - last[0] < EVERY_S:
             return None
     finally:

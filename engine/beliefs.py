@@ -703,7 +703,8 @@ def _summary(session, b, now, links=None):
             "places": len(brands) + brandless,
             "last_3d": d3, "prev_3d": p3, "trend": "new" if b.first_ts >= now - 3 * 86400 else
             ("growing" if d3 > p3 * 1.3 and d3 >= 2 else "fading" if d3 < p3 * 0.7 else "steady"),
-            "per_day_14d": days, "epidemic": epidemic(days, (now - b.first_ts) / 86400), "life": _life(session, ids), "emotion": _emotion(session, ids),
+            "per_day_14d": days, "epidemic": (ep := epidemic(days, (now - b.first_ts) / 86400)),
+            "life_curve": life_curve([l.ts for l in links], now, b.first_ts, ep.get("phase")), "life": _life(session, ids), "emotion": _emotion(session, ids),
             "celebrity": _celeb(session, ids),
             "exposed": (latest_tick(session, b.id) or {}).get("exposed", []) if exposure_proven(session, now) else [],
             "exposed_guess": (latest_tick(session, b.id) or {}).get("exposed", []),     # recorded, tested, not shown
@@ -985,6 +986,88 @@ class BeliefTick(Base):
 EPI_MIN_AGE_D = 6        # R compares the last 3 days with the 3 before: a narrative younger than 6 days has no "before"
 EPI_MIN_STORIES = 4      # …and 1–3 stories in those 6 days are noise
 EPI_SHRINK = 6           # growth from few stories is pulled towards 0: × n / (n + EPI_SHRINK), n = stories in the last 7 days
+
+
+def life_curve(tss, now=None, first_ts=None, phase=None):
+    """13 Dec 2026 — the narrative's whole life as one curve (Shiller #1): stories per day from its first story to today
+    (per week once it is older than 90 days), with its peak, how fast it rose and faded, and its returns (Shiller #6:
+    a narrative that went quiet for 7+ days and came back with 2+ stories within 3 days). → dict or None."""
+    now = now or time.time()
+    if not tss:
+        return None
+    day0 = math.floor(min(tss + ([first_ts] if first_ts else [])) / 86400)
+    today = math.floor(now / 86400)
+    n_days = today - day0 + 1
+    daily = [0] * n_days
+    for t in tss:
+        k = math.floor(t / 86400) - day0
+        if 0 <= k < n_days:
+            daily[k] += 1
+    unit = "day" if n_days <= 90 else "week"
+    step = 1 if unit == "day" else 7
+    if step == 1:
+        counts, starts = daily, [(day0 + i) * 86400 for i in range(n_days)]
+    else:                                   # weeks counted back from today, so the last bar is the current week
+        off = n_days % 7
+        counts = ([sum(daily[:off])] if off else []) + [sum(daily[i:i + 7]) for i in range(off, n_days, 7)]
+        starts = ([day0 * 86400] if off else []) + [(day0 + i) * 86400 for i in range(off, n_days, 7)]
+    pk = max(range(len(counts)), key=lambda i: counts[i])
+    # rise and fall on the daily series, smoothed over 3 days
+    sm = [sum(daily[max(0, i - 1):i + 2]) / len(daily[max(0, i - 1):i + 2]) for i in range(n_days)]
+    pd = max(range(n_days), key=lambda i: sm[i])
+    half = None
+    for i in range(pd + 1, n_days):
+        if sm[i] <= sm[pd] / 2:
+            half = i - pd
+            break
+    returns, quiet = [], 0
+    for i in range(n_days):
+        if daily[i] == 0:
+            quiet += 1
+            continue
+        if quiet >= 7 and i > 0 and sum(daily[i:i + 3]) >= 2:
+            returns.append((day0 + i) * 86400)
+        quiet = 0
+    last7, prev7 = sum(daily[-7:]), sum(daily[-14:-7])
+    # a peak counts only when it clearly stands out: its 3-day level at least twice the narrative's usual level
+    span = sm[next(i for i in range(n_days) if daily[i]):]
+    usual = sorted(span)[len(span) // 2] if span else 0
+    clear = daily[pd] >= 3 and sm[pd] >= 2 * max(usual, 0.34)
+    if n_days <= 7:
+        now_is = "new"
+    elif last7 == 0:
+        now_is = "quiet"
+    elif clear and pd >= n_days - 7 and last7 >= 3:
+        now_is = "at its peak"
+    elif last7 >= 3 and last7 >= prev7 * 1.5 and last7 - prev7 >= 2:
+        now_is = "rising again" if returns else "rising"
+    elif prev7 >= 3 and last7 <= prev7 * 0.6:
+        now_is = "fading"
+    else:
+        now_is = "steady"
+    if phase:                       # one voice on the page: "now" is the same reading as the board's (epidemic phase)
+        now_is = {"spreading": "spreading again" if returns and n_days > 14 else "spreading", "fading": "fading",
+                  "steady": "steady", "dormant": "quiet", "new": "new"}.get(phase, now_is)
+    fmt = lambda t: time.strftime("%-d %b", time.gmtime(t))
+    parts = [f"Started {fmt(day0 * 86400)}."]
+    if n_days > 1 and clear:
+        rise = "Peaked on its first day" if pd == 0 else f"Rose for {pd} day{'s' if pd != 1 else ''} to its peak"
+        parts.append(f"{rise} around {fmt((day0 + pd) * 86400)}"
+                     + (f", then halved in about {half} day{'s' if half != 1 else ''}." if half else
+                        ", and has not halved since." if pd < n_days - 1 else "."))
+    elif n_days > 7:
+        wk = sum(daily) / (n_days / 7)
+        parts.append(f"No single peak: about {wk:.0f} stor{'y' if round(wk) == 1 else 'ies'} a week since it started.")
+    if returns:
+        parts.append(f"Came back {len(returns)} time{'s' if len(returns) != 1 else ''} after going quiet for a week or more"
+                     f" (last: {fmt(returns[-1])}).")
+    parts.append(f"Now: {now_is}.")
+    return {"unit": unit, "counts": counts, "starts": starts, "peak_i": pk if clear else None, "peak": counts[pk],
+            "days_alive": n_days, "rise_days": pd if clear else None, "half_life_days": half if clear else None,
+            "returns": returns,
+            "returns_i": [next((j for j in range(len(starts)) if starts[j] <= r < starts[j] + step * 86400), None)
+                          for r in returns],
+            "now": now_is, "reading": " ".join(parts), "stories": len(tss)}
 
 
 def epidemic(per_day, age_days=None):

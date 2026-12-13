@@ -99,7 +99,7 @@ svg text { font-family: var(--mono) }
   </nav>
 </header>
 
-<main>
+<main id="main">
   <section class="panel">
     <div class="how">
       <div><b>One index of narrative risk.</b> The Food Reputation Index measures the stories putting pressure on US food &amp; drink (restaurant chains, grocers, food and drink makers, delivery): half food safety (recalls, outbreaks), half fights with real stakes (prices, workers, boycotts, trust).</div>
@@ -133,7 +133,7 @@ svg text { font-family: var(--mono) }
     <p><b>What players add.</b> Players spot trouble before the news, bet on how fights end and post evidence. Their calls feed the outlook: the early warning before the index itself moves.</p>
     <p><b>How we check ourselves.</b> Every warning is written down the moment it happens and later compared with what really followed: public attention to the brand (Wikipedia readers) and its share price against the S&amp;P 500. See the track record below.</p>
   </div></details></section>
-  <section class="panel"><div class="ph"><span class="lbl">Track record · does the index match reality?</span><span class="sub" id="track-sub"></span></div><div class="pb" id="track"><div class="sub">Loading…</div></div></section>
+  <section class="panel" id="track-panel"><div class="ph"><span class="lbl">Track record · does the index match reality?</span><span class="sub" id="track-sub"></span></div><div class="pb" id="track"><div class="sub">Loading…</div></div></section>
 </main>
 
 <script>
@@ -157,7 +157,25 @@ async function load() {
     sel.value = ls.get("co_sector", "fast food & restaurants");
     $("#brand").value = ls.get("co_brand", "");
   }
-  renderNow(); renderOutlook(); renderChart(); renderDrivers(); renderYou(); quote(); renderPositions(); renderTrack();
+  renderNow(); renderOutlook(); renderChart(); renderDrivers(); renderYou(); quote(); renderPositions(); renderTrackLine();
+}
+
+// 13 Dec 2026: the company page keeps one plain line; the full record (all the tests) is on /track
+const TRACK_PAGE = location.pathname.startsWith("/track");
+
+async function renderTrackLine() {
+  const el = $("#track");
+  let d; try { d = await (await fetch("/api/reality/report")).json(); } catch (e) { el.innerHTML = `<div class="sub">Could not load the track record.</div>`; return; }
+  const p = d.past_test || {}, K = (d.forward || {}).by_kind || {}, b = K.baseline, sg = K.signal;
+  $("#track-sub").textContent = "";
+  const link = `<a href="/track" class="mono" style="font-size:11px">Full track record ›</a>`;
+  if (!p.controls || p.hit_rate == null) { el.innerHTML = `<div class="sub">Still collecting: every warning is checked against what really happened to the brand afterwards. ${link}</div>`; return; }
+  const proven = p.hit_range && p.base_range && p.hit_range[0] != null && p.hit_range[0] > p.base_range[1];
+  const beats = b && sg && b.checked && sg.checked ? (sg.spike_rate > b.spike_rate ? "" :
+    " Our scoring doesn't yet do better than simply counting how many news outlets name a brand.") : "";
+  el.innerHTML = `<div class="sub" style="font-size:13px;line-height:1.6;max-width:80ch">Brands we warned about saw a jump in public attention
+    <b>${p.hit_rate}%</b> of the time, against <b>${p.base_rate}%</b> in ordinary weeks (${p.warnings} warning${p.warnings === 1 ? "" : "s"} so far).
+    ${proven ? "That difference is clear." : "Too few cases yet to call it proven."}${beats} ${link}</div>`;
 }
 
 function renderNow() {
@@ -468,8 +486,13 @@ async function renderPositions() {
     </tbody></table></div>` : `<div class="empty">No protection yet. Pick a period and level above and buy a demo cover to see how it plays out.</div>`;
 }
 
+if (TRACK_PAGE) {
+  document.title = "Quantara · Track record";
+  [...$("#main").children].forEach(c => { if (c.id !== "track-panel") c.style.display = "none"; });
+  $("#track-panel").insertAdjacentHTML("beforebegin", `<div class="sub" style="margin:4px 0 10px"><a href="/company">‹ Company view</a> · Every warning, checked against what really followed. The detailed tests behind the one line on the company page.</div>`);
+}
 $("#sector").onchange = () => { ls.set("co_sector", $("#sector").value); renderYou(); };
 $("#brand").oninput = () => { ls.set("co_brand", $("#brand").value); clearTimeout(window._bt); window._bt = setTimeout(renderYou, 400); };
-load();
-setInterval(load, 5 * 60 * 1000);
+if (TRACK_PAGE) renderTrack();
+else { load(); setInterval(load, 5 * 60 * 1000); }
 </script>

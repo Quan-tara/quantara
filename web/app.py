@@ -1814,6 +1814,12 @@ def api_audit():
         except Exception as e:
             session.rollback()
             out["players_lean"] = {"error": str(e)[:120]}
+        try:                                         # 13 Dec 2026: why the index moved (engine/index_moves)
+            from engine.index_moves import explain
+            out["index_moves"] = explain(session)
+        except Exception as e:
+            session.rollback()
+            out["index_moves"] = {"error": str(e)[:120]}
         try:                                         # 12 Dec 2026: where the background collector is right now
             from engine.narrative_index import collector_status
             out["collector"] = collector_status()
@@ -2661,6 +2667,12 @@ def api_social(sid: str, user_id: str = None):
 
 @app.get("/company")
 def serve_company():
+    return FileResponse(os.path.join(os.path.dirname(__file__), "company.html"))
+
+
+@app.get("/track")
+def serve_track():
+    """The full track record (moved off the company page 13 Dec 2026, which keeps one plain line)."""
     return FileResponse(os.path.join(os.path.dirname(__file__), "company.html"))
 
 

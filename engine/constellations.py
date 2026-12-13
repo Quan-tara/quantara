@@ -340,3 +340,54 @@ def status(session, now=None):
             "top": [{"name": g["name"], "narratives": len(g["members"]), "stories_7d": g["stories_7d"], "trend": g["trend"]}
                     for g in c["groups"][:6]],
             "last_error": _state["last_error"]}
+
+
+# ───────────────────────────── the page (13 Dec 2026) ─────────────────────────────
+ALONE_N = 8
+
+
+def page(session, now=None):
+    """/network: the groups of narratives travelling together, as cards (each with its narratives, brands, trend and why
+    they are linked), and the busiest narratives not travelling with any other yet. Replaces the full map of every
+    narrative, story and brand (still at /network/full, for the checks)."""
+    from engine import beliefs as B
+    now = now or time.time()
+    c = current(session, now)
+    in_group = set(c["of"])
+    ids = list(in_group)
+    fam = {}
+    if ids:
+        fam = dict(session.query(B.Belief.id, B.Belief.family).filter(B.Belief.id.in_(ids)).all())
+    groups = []
+    for g in c["groups"]:
+        names = {m["id"]: m["name"] for m in g["members"]}
+        links = []
+        for l in g["links"]:
+            why = []
+            if l.get("brands"):
+                why.append("same brands: " + ", ".join(_shown.get(x, x) for x in l["brands"][:3]))
+            if l.get("meaning") is not None:
+                why.append("a similar belief")
+            if l.get("together") is not None:
+                why.append("rise and fall together")
+            links.append({"a": l["a"], "b": l["b"], "a_name": names.get(l["a"]), "b_name": names.get(l["b"]), "why": why})
+        groups.append({"key": g["key"], "name": g["name"], "trend": g["trend"], "stories_7d": g["stories_7d"],
+                       "prev_7d": g["prev_7d"], "brands": g["brands"],
+                       "members": [m | {"family": fam.get(m["id"]) or "other",
+                                        "brands": sorted(_shown.get(b, b) for b in c["brands"].get(m["id"], set()))[:8]}
+                                   for m in g["members"]],
+                       "links": links})
+    # the busiest narratives not in any group: stories in the last 7 days, merged narratives counted under the one kept
+    count = {}
+    for bid, ts in session.query(B.BeliefLink.belief_id, B.BeliefLink.ts).filter(
+            B.BeliefLink.belief_id.isnot(None), B.BeliefLink.ts >= now - 7 * DAY).all():
+        count[bid] = count.get(bid, 0) + 1
+    tops = {}
+    for bid, n in count.items():
+        b = B._resolve(session, bid)
+        if b is None or b.retired is not None or b.id in in_group:
+            continue
+        t = tops.setdefault(b.id, {"id": b.id, "name": b.name, "family": b.family or "other", "stories_7d": 0})
+        t["stories_7d"] += n
+    alone = sorted(tops.values(), key=lambda x: -x["stories_7d"])[:ALONE_N]
+    return {"ts": now, "groups": groups, "alone": alone}

@@ -454,6 +454,14 @@ def maintain_arena(name):
         session.close()
 
 
+def latin_script(text, share=0.7):
+    """True when most letters are Latin (English, Spanish…), False for Japanese, Chinese, Cyrillic, Arabic… headlines."""
+    letters = [c for c in text or "" if c.isalpha()]
+    if not letters:
+        return True
+    return sum(1 for c in letters if ord(c) < 0x250) / len(letters) >= share
+
+
 def collect_arena(name, profile):
     from db.database import SessionLocal
     from db.models import ArenaReading
@@ -499,6 +507,9 @@ def collect_arena(name, profile):
             a["brand"] = brand_in([a.get("raw_title") or a["title"]])
         # a Reddit post that names no food brand is a personal story ("our cat hid…"), not a company story
         articles = [a for a in articles if a["brand"] or not (a.get("source") or "").lower().startswith("reddit")]
+    # 14 Dec 2026: US only — a headline written in another script (Japanese sports and beauty pages came in through a
+    # site search) can never be a US story; it only took places among the stories kept per reading
+    articles = [a for a in articles if latin_script(a.get("raw_title") or a["title"])]
     if name == "brands":
         # headlines without a company word stay only if a clear company story names the same company
         strict = [a for a in articles if _strict((a.get("raw_title") or a["title"]).lower())]
@@ -575,7 +586,19 @@ def collect_arena(name, profile):
             update_listings(stories, session, arena=name)
         except Exception as e:
             print(f"⚠️ [{name}] listing error: {e}")
-        idx = ni.compact_story_index(stories)
+        if name == "everyday":
+            # 14 Dec 2026: only the 40 strongest stories are kept per reading, and the index reads only those — so stories
+            # that could count come first; off-topic ones with a high score (a boxing result, an energy deal) had been
+            # pushing real food stories out, and at night the social half fell to 0
+            from engine.everyday import index_gate
+            for x in stories:
+                try:
+                    x["_counts"] = bool(index_gate(x.get("title") or "", [], x.get("company"))[0])
+                except Exception:
+                    x["_counts"] = True
+            idx = ni.compact_story_index(stories, first=lambda x: x.pop("_counts", True))
+        else:
+            idx = ni.compact_story_index(stories)
         session.add(ArenaReading(arena=name, ts=time.time(), story_index=json.dumps(idx),
                                  meta=json.dumps({**stats, "stories": len(stories)})))
         session.commit()

@@ -303,7 +303,7 @@ def check_groups(stories, same=None, session=None, ask=None, now=None):
                         known[(akey, h(a.get("title")))] = v
                         session.add(StoryMember(anchor=akey, title=h(a.get("title")), same=v, ts=now))
                 session.commit()
-        loose = []
+        loose, gone = [], set()
         for x in top:
             akey = ah(x["title"]); hh = h(x["title"])
             keep = [a for a in x["_articles"] if h(a.get("title")) == hh or known.get((akey, h(a.get("title")))) != 0]
@@ -315,13 +315,17 @@ def check_groups(stories, same=None, session=None, ask=None, now=None):
                 x.update(new)
                 loose += out
                 removed += len(out)
+                gone.update((akey, h(a.get("title"))) for a in out)
         if loose:
             stories += NI.group_stories(loose, same)
         if removed:
+            # 14 Dec 2026: count each article once a day — the same verdicts are re-applied on every collector run, so
+            # adding up the runs made 50 articles look like 1,656
             day = time.strftime("%Y-%m-%d", time.gmtime(now))
             if _state.get("out_day") != day:
-                _state.update(out_day=day, taken_out_today=0)
-            _state["taken_out_today"] = _state.get("taken_out_today", 0) + removed
+                _state.update(out_day=day, out_keys=set())
+            _state.setdefault("out_keys", set()).update(gone)
+            _state["taken_out_today"] = len(_state["out_keys"])
             print(f"🧹 story articles: {removed} article(s) about something else taken out of the biggest stories")
         return removed
     finally:

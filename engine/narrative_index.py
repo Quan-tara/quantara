@@ -1041,9 +1041,11 @@ def spread_rate(articles, now=None):
 DAY_S = 86400
 
 
-def compact_story_index(stories):
-    """What is stored per reading (top STORY_INDEX_MAX by score) for matching and trends."""
-    top = sorted(stories, key=lambda x: x["story_score"], reverse=True)[:STORY_INDEX_MAX]
+def compact_story_index(stories, first=None):
+    """What is stored per reading (top STORY_INDEX_MAX by score) for matching and trends. `first(story)` → True puts a
+    story ahead of those for which it is False (then by score)."""
+    flag = {id(x): (first(x) if first else True) for x in stories}
+    top = sorted(stories, key=lambda x: (not flag[id(x)], -x["story_score"]))[:STORY_INDEX_MAX]
     return [{"sid": s["sid"], "title": s["title"], "score": s["story_score"], "delta": s["score_delta"],
              "outlets": s["outlets"], "articles": s["articles"], "regions": s["regions"],
              "categories": s["categories"], "first_seen": s["first_seen"], "ts": s["ts"],

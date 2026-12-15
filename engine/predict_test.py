@@ -402,9 +402,9 @@ def test_constellations(session, now):
 def test_narrative_bets(session, now):
     from engine.narrative_bets import NarrativeBet
     rows = [(nb.chance_open, 1 if nb.outcome == "YES" else 0) for nb in
-            session.query(NarrativeBet).filter(NarrativeBet.status == "SETTLED", NarrativeBet.kind == "newbrand").all()
+            session.query(NarrativeBet).filter(NarrativeBet.status == "SETTLED", NarrativeBet.kind.in_(["newbrand", "newbrands"])).all()
             if getattr(nb, "chance_open", None) is not None]
-    out = {"what": "chance at opening of 'another brand within 3 days?' vs the outcome", "finished": len(rows)}
+    out = {"what": "chance at opening of the narrative bets ('another brand' until 14 Dec, then 'N more brands') vs the outcome", "finished": len(rows)}
     if not rows:
         return out | {"verdict": f"collecting — opening chances kept from 12 Dec 2026; {MIN_BETS} finished needed"}
     p, y = zip(*rows)

@@ -37,7 +37,9 @@ import random
 import statistics
 import time
 
-from db.database import SessionLocal
+from sqlalchemy import Column, Float, String, Text
+
+from db.database import Base, SessionLocal
 from db.models import (ArenaReading, BehaviourSignal, IndexTick, Narrative, ProtectionPosition,
                        ReputationTick, SocialSignal)
 
@@ -146,10 +148,100 @@ def _social(session):
         one_event_once(rows)
     except Exception as e:
         print(f"⚠️ same-event check error: {e}")
+    try:
+        same_event_by_ai(session, rows)
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ same-event check (AI) error: {e}")
     _social.last_rows = rows                       # all stories, for the sector stocks
     top = rows[:TOP_N]
     social = sum(x["weighted"] for x in top) / TOP_N
     return round(social, 2), rows[:KEEP_TOP]
+
+
+# ───────────────────────────── 15 Dec 2026: the same event in other words ─────────────────────────────
+# Headlines that mean the same event in different words ("DoorDash sued over AI-powered data breach", "A class action
+# alleges a DoorDash data breach affected 273 million accounts") sit below the same-event line of the headline model, so
+# one breach counted four times. Two counting stories can only be the same event when they are about the same company:
+# for each company with 2+ counting stories the AI says which report the same event — one call per reading at most, only
+# when a company's set of stories changed (kept in IndexSame) — and the strongest copy counts.
+_SAME_EVENT = """Headlines about US food & drink companies, grouped by company:
+{lines}
+
+Within each company, which headlines report the SAME event — the same recall, lawsuit, breach, closure, price move or
+incident — even in different words? Different events about the same company are NOT the same.
+Answer JSON only: {{"same": [[1, 3], [2, 4]]}} (numbers from the list; [] if none)"""
+
+
+class IndexSame(Base):
+    __tablename__ = "index_same"
+    key    = Column(String(16), primary_key=True)        # hash of one company's sorted story ids
+    groups = Column(Text, nullable=True)                 # JSON [[sid, sid…]]
+    ts     = Column(Float, nullable=False)
+
+
+def _co(x):
+    return (x.get("company") or "").strip().lower().replace("’", "'")
+
+
+def same_event_by_ai(session, rows, ask=None, now=None):
+    """Folds counting stories the AI reads as one event (same company only). rows: strongest first. → folded count."""
+    import hashlib
+    now = now or time.time()
+    IndexSame.__table__.create(bind=session.get_bind(), checkfirst=True)
+    by = {}
+    for x in rows:
+        if (x.get("weighted") or 0) > 0 and _co(x):
+            by.setdefault(_co(x), []).append(x)
+    by = {c: xs for c, xs in by.items() if len(xs) >= 2}
+    if not by:
+        return 0
+    keys = {c: hashlib.sha1(",".join(sorted(str(x["sid"]) for x in xs)).encode()).hexdigest()[:16] for c, xs in by.items()}
+    known = {r.key: json.loads(r.groups or "[]") for r in
+             session.query(IndexSame).filter(IndexSame.key.in_(list(keys.values()))).all()}
+    todo = [c for c in by if keys[c] not in known]
+    if todo:
+        if ask is None:
+            from engine.narratives import ask_json as ask
+        num, lines = [], []
+        for c in todo:
+            lines.append(f"{by[c][0].get('company')}:")
+            for x in by[c][:8]:
+                num.append((c, x))
+                lines.append(f"  {len(num)}. {(x.get('title') or '')[:180]}")
+        try:
+            res = ask(_SAME_EVENT.format(lines="\n".join(lines)), max_tokens=60 + 8 * len(num))
+        except Exception:
+            res = None
+        if isinstance(res, dict) and isinstance(res.get("same"), list):
+            found = {c: [] for c in todo}
+            for g in res["same"]:
+                try:
+                    idx = sorted({int(i) for i in g if 1 <= int(i) <= len(num)})
+                except (TypeError, ValueError):
+                    continue
+                cs = {num[i - 1][0] for i in idx}
+                if len(idx) >= 2 and len(cs) == 1:          # never across companies
+                    found[cs.pop()].append([str(num[i - 1][1]["sid"]) for i in idx])
+            for c in todo:
+                session.merge(IndexSame(key=keys[c], groups=json.dumps(found[c]), ts=now))
+                known[keys[c]] = found[c]
+            session.commit()
+    folded = 0
+    for c, xs in by.items():
+        sid_row = {str(x["sid"]): x for x in xs}
+        for g in known.get(keys[c]) or []:
+            live = [sid_row[s_] for s_ in g if s_ in sid_row and (sid_row[s_].get("weighted") or 0) > 0]
+            if len(live) < 2:
+                continue
+            live.sort(key=lambda x: -x["weighted"])
+            for x in live[1:]:
+                x["weighted"], x["same_as"] = 0.0, live[0]["sid"]
+                x["gate"] = f"same event as “{(live[0].get('title') or '')[:80]}”"
+                folded += 1
+    if folded:
+        rows.sort(key=lambda x: x["weighted"], reverse=True)
+    return folded
 
 
 def _norm_title(t):

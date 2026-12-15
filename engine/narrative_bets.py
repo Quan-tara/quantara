@@ -4,7 +4,12 @@ Bets on narratives (framework step 2, 6 Dec 2026) — the game moves from single
 One question per narrative (6 Dec 2026), a YES/NO market traded with the same credits, positions and trade history as
 the story bets (engine/story_market: the bet id is the market's sid, side GROW = YES, FADE = NO, 100 per winning unit):
 
-  newbrand  "Will the same complaint — <narrative> — hit another brand within 3 days?"
+  newbrands "Will the same complaint — <narrative> — hit N more brands within 3 days?" (14 Dec 2026)
+
+14 Dec 2026: "another brand within 3 days?" (newbrand) came true 7 times out of 7 — a question whose answer is always yes is
+not a bet. The line N is now set from the narrative's own pace (new brands per 3 days, in each of its last four 3-day
+windows), as the smallest N whose chance is at most LINE_MAX, so each question is a real call either way. Old newbrand
+bets run to their close; new ones are newbrands, with their own price history.
 
 The earlier kinds (next: a named brand, spread: more stories, cross: a new community) are no longer opened; their open
 bets were refunded once (RETIRED_KINDS), and their settled ones still show in players' histories.
@@ -28,7 +33,9 @@ from db.database import Base
 
 DAYS = 7
 RETIRED_KINDS = ("spread", "cross", "next")   # 6 Dec 2026: no longer opened; open ones are refunded once
-KIND_DAYS = {"newbrand": 3}      # 6 Dec 2026: "another brand hit by the same complaint" settles in 3 days, not a week
+KIND_DAYS = {"newbrand": 3, "newbrands": 3}
+LINE_MAX = 0.55               # the line N: the smallest number of new brands whose chance is at most this
+LINE_TOP = 12                 # the highest line asked
 MAX_OPEN = 36                 # all narrative bets open at once
 MIN_STORIES = 4               # a narrative needs this many stories in 14 days to get bets
 MIN_HISTORY = 20
@@ -49,6 +56,9 @@ def _days(n):
 def question(kind, name, brand=None, base=None, span_s=None):
     """The question, worded from the narrative's CURRENT name and the bet's own length (a narrative renamed after the bet
     opened, or a bet opened before the length changed, still reads right)."""
+    if kind == "newbrands":
+        many = "another brand" if (base or 1) <= 1 else f"{base} more brands"
+        return f"Will the same complaint — “{name}” — hit {many} within {_days((span_s or 3 * 86400) / 86400)}?"
     return QUESTION[kind].format(name=name, brand=brand or "", base=base if base is not None else 0,
                                  days=_days((span_s or KIND_DAYS.get(kind, DAYS) * 86400) / 86400))
 
@@ -58,7 +68,7 @@ class NarrativeBet(Base):
 
     id          = Column(String(16), primary_key=True)        # also the market sid (story_market tables)
     belief_id   = Column(Integer, nullable=False, index=True)
-    kind        = Column(String(10), nullable=False)          # next | newbrand | spread | cross
+    kind        = Column(String(10), nullable=False)          # newbrands (since 14 Dec) | newbrand | next | spread | cross
     brand       = Column(String(80), nullable=True)           # next: the brand
     question    = Column(String(240), nullable=False)
     opened_at   = Column(Float, nullable=False)
@@ -67,7 +77,7 @@ class NarrativeBet(Base):
     outcome     = Column(String(3), nullable=True)            # YES | NO
     chance      = Column(Float, nullable=False)               # model chance of YES (0–1) at opening, kept current
     chance_open = Column(Float, nullable=True)                # the chance at opening, never changed (engine/predict_test)
-    base        = Column(Integer, nullable=True)              # spread: stories in the 7 days before opening
+    base        = Column(Integer, nullable=True)              # newbrands: the line N · spread: stories in the 7 days before
     known       = Column(Text, nullable=True)                 # newbrand: JSON list of brands already hit
     evidence    = Column(Text, nullable=True)                 # JSON: what decided it (story, count, judge)
     rejected    = Column(Text, nullable=True)                 # JSON: candidate evidence the second model turned down
@@ -147,6 +157,39 @@ def model_chance(session, kind, summary, days=None):
     # (the default is per week: a 3-day bet starts from 3/7 of it until its own history exists)
     return max(0.03, min(0.9, p)), h is None
 
+def _poisson_ge(lam, k):
+    """P(X ≥ k) for X ~ Poisson(lam)."""
+    if k <= 0:
+        return 1.0
+    term, cdf = math.exp(-lam), 0.0
+    for i in range(k):
+        cdf += term
+        term *= lam / (i + 1)
+    return max(0.0, 1.0 - cdf)
+
+
+def pace(summary, days=3):
+    """Expected new brands in `days` from the narrative's last four 3-day windows (mean), with its growth (capped)."""
+    w = summary.get("new_brand_windows") or [0, 0, 0, 0]
+    growth = max(-0.5, min(0.5, (summary.get("epidemic") or {}).get("growth_per_day") or 0.0))
+    trend = max(0.5, min(1.5, (1 + growth) ** 3))
+    return max(0.05, sum(w) / len(w)) * trend * days / 3
+
+
+def line_and_chance(session, summary, days=3):
+    """The line N (smallest number of new brands with a chance ≤ LINE_MAX) and its chance, blended 50/50 with how often
+    settled newbrands bets came true once MIN_HISTORY of them exist."""
+    lam = pace(summary, days)
+    n = 1
+    while n < LINE_TOP and _poisson_ge(lam, n) > LINE_MAX:
+        n += 1
+    p = _poisson_ge(lam, n)
+    h = _history(session, "newbrands")
+    if h is not None:
+        p = 0.5 * p + 0.5 * h
+    return n, max(0.03, min(0.9, p)), h is None
+
+
 def reprice(session, now=None):
     """Keeps each open bet's model chance current: the days left, what has happened since it opened, and the narrative's
     pace now. Positions are untouched; only the model's reference price moves."""
@@ -163,7 +206,11 @@ def reprice(session, now=None):
             continue
         x = _summary_plus(session, b, now)
         left = (nb.closes_at - now) / 86400
-        ch, _ = model_chance(session, nb.kind, x, days=left)
+        if nb.kind == "newbrands":
+            got = len((json.loads(nb.evidence or "{}") or {}).get("confirmed") or [])
+            ch = max(0.03, min(0.97, _poisson_ge(pace(x, max(0.0, left)), (nb.base or 1) - got)))
+        else:
+            ch, _ = model_chance(session, nb.kind, x, days=left)
         if abs(ch - nb.chance) >= 0.005:
             nb.chance = round(ch, 4)
             n += 1
@@ -183,6 +230,9 @@ def _summary_plus(session, b, now):
         if k and k not in first:
             first[k] = l.ts
     x["new_brands_14d"] = sum(1 for t in first.values() if t >= now - 14 * 86400)
+    # 14 Dec 2026: new brands in each of the last four 3-day windows (oldest first) — the pace the line N is set from
+    x["new_brand_windows"] = [sum(1 for t in first.values() if now - (k + 1) * 3 * 86400 <= t < now - k * 3 * 86400)
+                              for k in (3, 2, 1, 0)]
     x["all_brands"] = sorted(first)
     return x
 
@@ -202,13 +252,17 @@ def open_bets(session, now=None):
         x = _summary_plus(session, b, now)
         # 6 Dec 2026: one question per narrative — does the same complaint reach another brand? (story counts, communities
         # and named brands are no longer separate bets; they stay on the narrative's page as information)
-        plan = [("newbrand", None)]
+        # 14 Dec 2026: how MANY more brands, with the line set from its own pace (see the top of this file)
+        if any(k in ("newbrand", "newbrands") for k, _ in have):
+            continue
+        plan = [("newbrands", None)]
         for kind, brand in plan:
-            if (kind, _norm(brand)) in have or open_n + made >= MAX_OPEN:
+            if open_n + made >= MAX_OPEN:
                 continue
-            ch, _early = model_chance(session, kind, x)
-            q = question(kind, b.name, brand)
+            line, ch, _early = line_and_chance(session, x)
+            q = question(kind, b.name, brand, line)
             session.add(NarrativeBet(id=_id(b.id, kind, brand, now), belief_id=b.id, kind=kind, brand=brand, question=q[:240],
+                                     base=line,
                                      opened_at=now, closes_at=now + KIND_DAYS.get(kind, DAYS) * 86400, status="OPEN", chance=round(ch, 4),
                                      chance_open=round(ch, 4),
                                      known=json.dumps(x["all_brands"])))
@@ -275,6 +329,9 @@ def check(session, now=None, judge="default"):
         known = set(json.loads(nb.known or "[]"))
         rejected = json.loads(nb.rejected or "[]")
         seen = {r.get("sid") for r in rejected}
+        if nb.kind == "newbrands":
+            done += _check_many(session, nb, b, links, known, rejected, seen, judge, now)
+            continue
         hit, waiting = None, False
         for l in links:
             brand = _brand_of(l)
@@ -298,10 +355,46 @@ def check(session, now=None, judge="default"):
             _settle(session, nb, "NO", {"why": "no story carrying it named a new brand before the close",
                                         "turned_down": len(rejected)}, now)
             done += 1
+    session.commit()                                   # also keeps brands confirmed so far on open bets
     if done:
-        session.commit()
         print(f"🎯 narrative bets: {done} settled")
     return done
+
+
+def _check_many(session, nb, b, links, known, rejected, seen, judge, now):
+    """newbrands: each new brand is confirmed by the second model (as for newbrand); YES once the line is reached, NO at
+    the close. Confirmed brands are kept while the bet is open, so the second model reads each story once."""
+    conf = (json.loads(nb.evidence or "{}") or {}).get("confirmed") or []
+    have = {_norm(c["brand"]) for c in conf} | {_norm(k) for k in known}
+    waiting = False
+    for l in links:
+        brand = _brand_of(l)
+        if len(conf) >= (nb.base or 1):
+            break
+        if l.sid in seen or not brand or _norm(brand) in have:
+            continue
+        ok = _confirm(b, l, brand, judge)
+        if ok is None:
+            waiting = True
+            break
+        if ok:
+            conf.append({"sid": l.sid, "title": l.title, "brand": brand, "ts": l.ts})
+            have.add(_norm(brand))
+        else:
+            rejected.append({"sid": l.sid, "title": l.title, "brand": brand})
+            seen.add(l.sid)
+    nb.rejected = json.dumps(rejected[-20:]) if rejected else None
+    by = "second model" if judge else "matching only"
+    if len(conf) >= (nb.base or 1):
+        _settle(session, nb, "YES", {"brands": conf, "line": nb.base, "confirmed_by": by}, now)
+        return 1
+    if now >= nb.closes_at and (not waiting or now >= nb.closes_at + GRACE):
+        _settle(session, nb, "NO", {"why": f"{len(conf)} new brand{'s' if len(conf) != 1 else ''} before the close, "
+                                           f"{nb.base} needed", "brands": conf, "line": nb.base,
+                                    "turned_down": len(rejected)}, now)
+        return 1
+    nb.evidence = json.dumps({"confirmed": conf})
+    return 0
 
 
 def void(session, bet_id, why, now=None):
@@ -362,6 +455,7 @@ def view(session, nb, user_id=None, now=None):
     span = nb.closes_at - nb.opened_at               # the bet's own length: bets opened before a change keep theirs
     days = _days(span / 86400)
     short = {"next": f"Hits {nb.brand} next?", "newbrand": f"Another brand hit within {days}?",
+             "newbrands": (f"Another brand hit within {days}?" if (nb.base or 1) <= 1 else f"{nb.base} more brands within {days}?"),
              "spread": f"More than {nb.base} new stories in {days}?", "cross": "Reaches a new community?"}[nb.kind]
     try:
         from engine.beliefs import _resolve

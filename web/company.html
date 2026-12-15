@@ -205,7 +205,7 @@ function renderOutlook() {
       : `${p.last_3d} narrative stories in the last 3 days, ${p.prev_3d} the 3 before · ${p.growing} narratives growing${(p.top || []).length ? ": " + p.top.map(t => `“${t.name}”`).join(", ") : ""}`,
     path: p => !p.growing ? "no narrative is growing" : (p.with_past || []).length ? `in the path of growing narratives, with trouble in the past year: ${p.with_past.join(", ")}`
       : `${p.brands} brands in the path of ${p.growing} growing narratives; none with trouble in the past year`,
-    crossing: p => p.waiting != null ? `left out until its test says supported (now: ${p.waiting.split(" — ")[0]})` : `${p.crossed} of ${p.growing} growing narratives carried by 2+ groups of people`,
+    crossing: p => p.waiting != null ? `left out until its test says supported (now: ${p.waiting.split(" — ")[0]})` : !p.growing ? "no narrative is growing" : `${p.crossed} of ${p.growing} growing narratives carried by 2+ groups of people`,
     crowd: p => !p.players ? `left out until players trade the ${p.bets || 0} narrative bets` : `${p.players} players · they lean ${sgn(p.lean)} points from our own chances`,
   };
   const names = { momentum: "Momentum", path: "Brands in the path", crossing: "Crossing groups", crowd: "Crowd" };
@@ -215,7 +215,7 @@ function renderOutlook() {
     ${Object.keys(names).map(k => { const p = P[k] || {}; const s = p.score;
       return `<div class="part"><span class="lbl">${names[k]} ${Math.round((p.weight || 0) * 100)}%</span>
         <div class="bar"><i style="width:${s ?? 0}%;background:${s == null ? "var(--dim)" : s > 60 ? "var(--red)" : s >= 35 ? "var(--amber)" : "var(--green)"}"></i></div>
-        <b class="mono" style="text-align:right">${s == null ? "—" : Math.round(s)}</b><span class="why">${esc((info[k] || (() => ""))(p))}</span></div>`; }).join("")}
+        <b class="mono" style="text-align:right">${s == null ? "—" : Math.round(s)}</b><span class="why">${esc(P[k] ? (info[k] || (() => ""))(p) : "comes with the next reading")}</span></div>`; }).join("")}
     <div class="sub">Where the narratives are heading over the next days. Under 35 calm · 35–60 watch · over 60 pressure building. A part counts only once it has data and its test says it predicts; the others are shown, left out.</div>`;
 }
 

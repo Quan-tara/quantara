@@ -11,13 +11,15 @@ posts about it (40 posts in 24 h = the full +50%).
 AI reads it as trouble for a US food or drink company, under the company the AI names; one news event counts once, however
 many entries carry it. The normal level restarts with these rules (INDEX_RULES).
 
-OUTLOOK (0–100) — where the index is likely heading, from four early signals:
-  crowd     40%  players' bets: average chance they give on listed stories
-  buzz      30%  food brands with a spike of COMPLAINTS on Bluesky right now (each brand = 25)
-  momentum  30%  how fast the index rose over the last 24 h (+10 points = 100)
-  searches   0%  share of checked stories where people search "boycott / cancel / alternative" — recorded and
-                 shown, not counted until it proves itself (it fired on a stadium name and an obituary)
-Parts without data are left out and the others re-weighted.
+OUTLOOK (0–100) — 15 Dec 2026: built from NARRATIVES (the platform's unit), and only from signals a test supports:
+  momentum  35%  the narratives' stories in the last 3 days vs the 3 before (supported: last 3 days predict the next 3)
+  path      25%  brands in the path of GROWING narratives that had trouble in the year before (supported: path
+                 dependence — such brands draw more coverage); each such brand = 20
+  crossing  15%  growing narratives already carried by 2+ groups of people — counted only once its test says supported
+  crowd     25%  players' prices on the narrative bets — counted only once players trade them
+A part without data, or whose test has not said "supported", is shown and left out; the others are re-weighted.
+The old story-based parts (bets on listed stories, Bluesky spikes per brand, searches per story, the index's own 24 h
+change — the index looking at itself) left the outlook.
   under 35 = calm · 35–60 = watch · over 60 = pressure building
 
 PROTECTION (demo) — pays if the FRI AVERAGES above the strike over the cover period:
@@ -48,8 +50,7 @@ TOP_N = 15
 KEEP_TOP = 25                    # stories stored with each reading (engine/index_moves reads them back)
 INDEX_RULES = "fri-2026-12-13"   # the index's own rules version: its normal level and history count from its start
 TALK_FULL = 40
-WEIGHTS = {"crowd": 0.40, "buzz": 0.30, "searches": 0.0, "momentum": 0.30}   # searches: shown, not counted (28 Nov:
-# brand searches like "cancel kroger" move on their own, whatever the story — not yet a proven signal)
+WEIGHTS = {"momentum": 0.35, "path": 0.25, "crossing": 0.15, "crowd": 0.25}
 PAY_PER_POINT = 0.10
 LOADING, FLOOR = 1.25, 0.01
 DAY = 86400
@@ -296,58 +297,108 @@ def one_event_once(rows, encode=None, line=None):
 # ─────────────────────────────────────────────
 # OUTLOOK
 # ─────────────────────────────────────────────
-def _crowd(session):
-    """The players' bets on the listed stories (weighted by how many people trade each)."""
-    from engine.story_market import market_view
-    rows = []
-    for n in session.query(Narrative).filter(Narrative.status == "LISTED").all():
-        if (n.arena or "food") != "everyday":
+def _narrative_counts(session, now):
+    """{belief id: (stories in the last 3 days, in the 3 days before, name, brands hit in the last 7 days)} for live
+    narratives (merged narratives counted under the one kept)."""
+    from engine import beliefs as B
+    out, cache = {}, {}
+    for bid, ts, brand in session.query(B.BeliefLink.belief_id, B.BeliefLink.ts, B.BeliefLink.brand).filter(
+            B.BeliefLink.belief_id.isnot(None), B.BeliefLink.ts >= now - 7 * DAY, B.BeliefLink.ts <= now).all():
+        if bid not in cache:
+            cache[bid] = B._resolve(session, bid)
+        b = cache[bid]
+        if b is None or b.retired is not None:
             continue
-        try:
-            v = market_view(session, n)
-        except Exception:
-            continue
-        rows.append((v["price"], v["traders"]))
-    if not rows:
-        return None, {"stories": 0, "players": 0}
-    if not sum(t for _, t in rows):
-        # nobody is betting yet: the prices are only our own starting chances, so leave the part out
-        return None, {"stories": len(rows), "players": 0}
-    w = sum(1 + t for _, t in rows)
-    grow = sum(p * (1 + t) for p, t in rows) / w
-    return max(0.0, min(100.0, (grow - 50) * 2 + 50)), {"stories": len(rows), "players": sum(t for _, t in rows),
-                                                        "grow_chance": round(grow, 1)}
+        x = out.setdefault(b.id, [0, 0, b.name, set()])
+        if ts >= now - 3 * DAY:
+            x[0] += 1
+        elif ts >= now - 6 * DAY:
+            x[1] += 1
+        if brand:
+            x[3].add(brand.strip())
+    return out
 
 
-def _buzz(session):
+def _growing(counts):
+    return {k: v for k, v in counts.items() if v[0] > v[1] and v[0] >= 2}
+
+
+def _momentum(session, now, counts):
+    """All live narratives together: stories in the last 3 days vs the 3 before. Equal = 50, double = 100, half = 0."""
+    last, prev = sum(v[0] for v in counts.values()), sum(v[1] for v in counts.values())
+    if last + prev < 5:
+        return None, {"last_3d": last, "prev_3d": prev}
+    g = (last - prev) / max(prev, 3)
+    top = sorted(_growing(counts).items(), key=lambda kv: -(kv[1][0] - kv[1][1]))[:3]
+    return max(0.0, min(100.0, 50 + 50 * g)), {"last_3d": last, "prev_3d": prev, "growing": len(_growing(counts)),
+                                               "top": [{"id": k, "name": v[2], "last_3d": v[0], "prev_3d": v[1]} for k, v in top]}
+
+
+def _past_trouble(session, brands, now):
+    """Brands with a trouble episode 15–365 days ago (the path-dependence test's own definition)."""
+    from engine.news_history import HistEpisode
+    from datetime import date, timedelta
+    if not brands:
+        return []
+    today = date.fromtimestamp(now)
+    lo, hi = (today - timedelta(days=365)).isoformat(), (today - timedelta(days=15)).isoformat()
+    norm = {b.lower().replace("’", "'"): b for b in brands}
+    have = {r[0].lower().replace("’", "'") for r in session.query(HistEpisode.brand).filter(
+        HistEpisode.status == "OK", HistEpisode.day >= lo, HistEpisode.day <= hi).distinct().all()}
+    return sorted(norm[k] for k in norm if k in have)
+
+
+def _path(session, now, counts):
+    grow = _growing(counts)
+    brands = set().union(*[v[3] for v in grow.values()]) if grow else set()
+    if not grow:
+        return 0.0, {"growing": 0, "brands": 0, "with_past": []}
+    past = _past_trouble(session, brands, now)
+    return min(100.0, 20.0 * len(past)), {"growing": len(grow), "brands": len(brands), "with_past": past[:8]}
+
+
+def _verdict(session, key):
     try:
-        from engine.discovery import rising
-        r = rising(session)
+        from engine.predict_test import report
+        return str((report(session).get(key) or {}).get("verdict") or "")
     except Exception:
-        return None, {}
-    # only a spike of COMPLAINTS counts; a spike of chatter ("custard after dinner") is not pressure
-    bad = [x for x in r if x.get("trouble")]
-    return min(100.0, 25.0 * len(bad)), {"rising": [x["brand"] for x in bad][:6],
-                                         "chatter": [x["brand"] for x in r if not x.get("trouble")][:6]}
+        session.rollback()
+        return ""
 
 
-def _searches(session):
-    rows = (session.query(BehaviourSignal).filter(BehaviourSignal.ts >= time.time() - 2 * DAY,
-                                                  BehaviourSignal.status == "OK").all())
-    if not rows:
-        return None, {"checked": 0}
-    from engine.behaviour import judge
-    acted = sum(1 for r in rows if judge(json.loads(r.result or "{}")))
-    return 100.0 * acted / len(rows), {"checked": len(rows), "acted": acted}
+def _crossing(session, now, counts):
+    v = _verdict(session, "css_crossing")
+    if not v.startswith("supported"):
+        return None, {"waiting": v or "its test has not run yet"}
+    from engine.communities import for_belief
+    grow = list(_growing(counts))[:10]
+    if not grow:
+        return 0.0, {"growing": 0, "crossed": 0}
+    crossed = 0
+    for bid in grow:
+        try:
+            if (for_belief(session, [bid], now=now) or {}).get("reached", 0) >= 2:
+                crossed += 1
+        except Exception:
+            session.rollback()
+    return 100.0 * crossed / len(grow), {"growing": len(grow), "crossed": crossed}
 
 
-def _momentum(session, value):
-    old = (session.query(ReputationTick).filter(ReputationTick.ts <= time.time() - DAY)
-           .order_by(ReputationTick.ts.desc()).first())
-    if not old:
-        return None, {}
-    d = value - old.value
-    return max(0.0, min(100.0, d * 10)), {"change_24h": round(d, 2)}
+def _crowd(session, now):
+    """Players' prices on the open narrative bets, weighted by how many people trade each; out until someone trades."""
+    from engine.narrative_bets import NarrativeBet
+    from engine.story_market import market, grow_price
+    from db.models import StoryPosition
+    rows = []
+    for nb in session.query(NarrativeBet).filter(NarrativeBet.status == "OPEN").all():
+        t = session.query(StoryPosition.user_id).filter(StoryPosition.sid == nb.id).distinct().count()
+        rows.append((grow_price(100 * nb.chance, market(session, nb.id).crowd_offset), t, 100 * nb.chance))
+    players = sum(t for _, t, _ in rows)
+    if not rows or not players:
+        return None, {"bets": len(rows), "players": 0}
+    w = sum(1 + t for _, t, _ in rows)
+    lean = sum((p - m) * (1 + t) for p, t, m in rows) / w          # how far players lean above our own chance
+    return max(0.0, min(100.0, 50 + 2 * lean)), {"bets": len(rows), "players": players, "lean": round(lean, 1)}
 
 
 # the index rules changed on 15 Nov 2026 (one gate for real pressure, no fluff): the "normal" level is
@@ -370,10 +421,17 @@ def label_for(o):
     return None if o is None else "calm" if o < 35 else "watch" if o <= 60 else "pressure building"
 
 
-def outlook(session, value):
+def outlook(session, value, now=None):
+    now = now or time.time()
     parts, used = {}, {}
-    for name, fn in (("crowd", lambda: _crowd(session)), ("buzz", lambda: _buzz(session)),
-                     ("searches", lambda: _searches(session)), ("momentum", lambda: _momentum(session, value))):
+    try:
+        counts = _narrative_counts(session, now)
+    except Exception as e:
+        session.rollback()
+        counts = {}
+        print(f"⚠️ outlook: {e}")
+    for name, fn in (("momentum", lambda: _momentum(session, now, counts)), ("path", lambda: _path(session, now, counts)),
+                     ("crossing", lambda: _crossing(session, now, counts)), ("crowd", lambda: _crowd(session, now))):
         try:
             score, info = fn()
         except Exception as e:
@@ -383,6 +441,7 @@ def outlook(session, value):
             used[name] = score
     if not used:
         return None, parts
+    parts["_based_on"] = {"parts": len(used), "of": len(WEIGHTS)}
     tw = sum(WEIGHTS[k] for k in used)
     return round(sum(WEIGHTS[k] * v for k, v in used.items()) / tw, 1), parts
 

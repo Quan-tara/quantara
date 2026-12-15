@@ -199,21 +199,24 @@ function renderOutlook() {
   const d = SNAP, el = $("#outlook");
   if (d.value == null) { el.innerHTML = `<div class="empty">Waiting for the first reading.</div>`; return; }
   const P = d.parts || {};
+  // 15 Dec 2026: the outlook reads the narratives, and only signals a test supports
   const info = {
-    intent: p => p.answers >= (p.needed || 0) && p.no != null ? `${p.no} of ${p.answers} answers: "I'd stop buying"${(p.worst || []).length ? " · most: " + p.worst.map(w => w[0] + " " + w[1] + "%").join(", ") : ""}` : `needs ${p.needed || 5} answers to "Would you still buy?" (${p.answers || 0} so far)`,
-    crowd: p => !p.stories ? "no listed stories yet" : !p.players ? `nobody is betting on the ${p.stories} live stories yet — left out until players bet` : `${p.players} players betting on ${p.stories} live stories · average chance they end badly for the brand: ${f1(p.grow_chance)}%`,
-    buzz: p => (p.rising || []).length ? `complaints rising on Bluesky: ${p.rising.join(", ")}` : (p.chatter || []).length ? `no complaint spike (${p.chatter.join(", ")} busy, but not complaining)` : "no food brand spiking on Bluesky",
-    searches: p => p.checked ? `${p.acted} of ${p.checked} checked stories show "boycott / alternative" searches` : "no search checks in the last 2 days",
-    momentum: p => p.change_24h != null ? `index ${sgn(p.change_24h)} in 24 h` : "needs 24 h of readings",
+    momentum: p => p.last_3d == null ? "needs stories from narratives" : p.score == null ? `too few narrative stories yet (${p.last_3d + p.prev_3d})`
+      : `${p.last_3d} narrative stories in the last 3 days, ${p.prev_3d} the 3 before · ${p.growing} narratives growing${(p.top || []).length ? ": " + p.top.map(t => `“${t.name}”`).join(", ") : ""}`,
+    path: p => !p.growing ? "no narrative is growing" : (p.with_past || []).length ? `in the path of growing narratives, with trouble in the past year: ${p.with_past.join(", ")}`
+      : `${p.brands} brands in the path of ${p.growing} growing narratives; none with trouble in the past year`,
+    crossing: p => p.waiting != null ? `left out until its test says supported (now: ${p.waiting.split(" — ")[0]})` : `${p.crossed} of ${p.growing} growing narratives carried by 2+ groups of people`,
+    crowd: p => !p.players ? `left out until players trade the ${p.bets || 0} narrative bets` : `${p.players} players · they lean ${sgn(p.lean)} points from our own chances`,
   };
-  const names = { crowd: "Crowd", buzz: "Buzz", searches: "Searches", momentum: "Momentum" };
+  const names = { momentum: "Momentum", path: "Brands in the path", crossing: "Crossing groups", crowd: "Crowd" };
+  const B = P._based_on;
   el.innerHTML = `<div class="row"><span class="verdict ${cls(d.label)}">${esc(d.label || "no outlook yet")}</span>
-      <span class="mono sub">${d.outlook != null ? d.outlook.toFixed(0) + " / 100" : ""}</span></div>
+      <span class="mono sub">${d.outlook != null ? d.outlook.toFixed(0) + " / 100" : ""}${B ? ` · based on ${B.parts} of ${B.of} parts` : ""}</span></div>
     ${Object.keys(names).map(k => { const p = P[k] || {}; const s = p.score;
       return `<div class="part"><span class="lbl">${names[k]} ${Math.round((p.weight || 0) * 100)}%</span>
         <div class="bar"><i style="width:${s ?? 0}%;background:${s == null ? "var(--dim)" : s > 60 ? "var(--red)" : s >= 35 ? "var(--amber)" : "var(--green)"}"></i></div>
-        <b class="mono" style="text-align:right">${s == null ? "—" : Math.round(s)}</b><span class="why">${esc(info[k](p))}</span></div>`; }).join("")}
-    <div class="sub">Under 35 calm · 35–60 watch · over 60 pressure building. Parts without data are left out.</div>`;
+        <b class="mono" style="text-align:right">${s == null ? "—" : Math.round(s)}</b><span class="why">${esc((info[k] || (() => ""))(p))}</span></div>`; }).join("")}
+    <div class="sub">Where the narratives are heading over the next days. Under 35 calm · 35–60 watch · over 60 pressure building. A part counts only once it has data and its test says it predicts; the others are shown, left out.</div>`;
 }
 
 // 13 Dec 2026: the narratives around a brand as three rings — carrying it (inner), travelling with those (middle),

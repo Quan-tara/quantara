@@ -16,7 +16,10 @@ OUTLOOK (0–100) — 15 Dec 2026: built from NARRATIVES (the platform's unit), 
                  the next 3); a share, so reading more stories is not growth (16 Dec 2026)
   path      25%  of the brands in the path of GROWING narratives, the share with trouble in the year before, against
                  that share among all brands the narratives hit (supported: path dependence)
-  crossing  15%  growing narratives already carried by 2+ groups of people — counted only once its test says supported
+  action    15%  how many of the people posting about live narratives say they will act (boycott, switch, complain),
+                 weighted by each narrative's stories, against the usual level of the last 30 days — the one feeling whose
+                 test says it predicts spread (16 Dec 2026: +0.71 beyond size, p 0.0025); counted while that test holds.
+                 It replaced "crossing" (carried by 2+ groups of people), whose test said not shown.
   crowd     25%  players' prices on the narrative bets — counted only once players trade them
 A part without data, or whose test has not said "supported", is shown and left out; the others are re-weighted.
 The old story-based parts (bets on listed stories, Bluesky spikes per brand, searches per story, the index's own 24 h
@@ -51,7 +54,7 @@ TOP_N = 15
 KEEP_TOP = 25                    # stories stored with each reading (engine/index_moves reads them back)
 INDEX_RULES = "fri-2026-12-13"   # the index's own rules version: its normal level and history count from its start
 TALK_FULL = 40
-WEIGHTS = {"momentum": 0.35, "path": 0.25, "crossing": 0.15, "crowd": 0.25}
+WEIGHTS = {"momentum": 0.35, "path": 0.25, "action": 0.15, "crowd": 0.25}
 PAY_PER_POINT = 0.10
 LOADING, FLOOR = 1.25, 0.01
 DAY = 86400
@@ -396,22 +399,33 @@ def _verdict(session, key):
         return ""
 
 
-def _crossing(session, now, counts):
-    v = _verdict(session, "css_crossing")
-    if not v.startswith("supported"):
+def _action(session, now, counts):
+    """Saying they will act, now (each live narrative's latest reading of the last 36 h, weighted by its stories in the
+    last 3 days) against the median reading of the last 30 days. The usual level = 50; every 10 points above = +10."""
+    v = _verdict(session, "meaning_spreading")
+    if not (v.startswith("supported") and "action" in v):
         return None, {"waiting": v or "its test has not run yet"}
-    from engine.communities import for_belief
-    grow = list(_growing(counts))[:10]
-    if not grow:
-        return None, {"growing": 0, "crossed": 0}
-    crossed = 0
-    for bid in grow:
+    from engine.meaning import MeaningTick
+    nar = _narratives(counts)
+    latest, usual = {}, []
+    for bid, ts, dims in session.query(MeaningTick.belief_id, MeaningTick.ts, MeaningTick.dims).filter(
+            MeaningTick.ts >= now - 30 * DAY, MeaningTick.ts <= now, MeaningTick.dims.isnot(None)).all():
         try:
-            if (for_belief(session, [bid], now=now) or {}).get("reached", 0) >= 2:
-                crossed += 1
-        except Exception:
-            session.rollback()
-    return 100.0 * crossed / len(grow), {"growing": len(grow), "crossed": crossed}
+            a = float((json.loads(dims) or {}).get("action"))
+        except (TypeError, ValueError):
+            continue
+        usual.append(a)
+        if ts >= now - 1.5 * DAY and bid in nar and (bid not in latest or ts > latest[bid][0]):
+            latest[bid] = (ts, a)
+    if len(latest) < 3 or len(usual) < 10:
+        return None, {"narratives_read": len(latest)}
+    w = {b: max(1, nar[b][0]) for b in latest}
+    now_a = sum(latest[b][1] * w[b] for b in latest) / sum(w.values())
+    typical = sorted(usual)[len(usual) // 2]
+    top = sorted(latest, key=lambda b: -latest[b][1])[:3]
+    return max(0.0, min(100.0, 50 + 100 * (now_a - typical))), {
+        "now": round(now_a, 3), "usual": round(typical, 3), "narratives_read": len(latest),
+        "top": [{"id": b, "name": nar[b][2], "action": round(latest[b][1], 2)} for b in top]}
 
 
 def _crowd(session, now):
@@ -461,7 +475,7 @@ def outlook(session, value, now=None):
         counts = {}
         print(f"⚠️ outlook: {e}")
     for name, fn in (("momentum", lambda: _momentum(session, now, counts)), ("path", lambda: _path(session, now, counts)),
-                     ("crossing", lambda: _crossing(session, now, counts)), ("crowd", lambda: _crowd(session, now))):
+                     ("action", lambda: _action(session, now, counts)), ("crowd", lambda: _crowd(session, now))):
         try:
             score, info = fn()
         except Exception as e:

@@ -224,10 +224,10 @@ function ladderHtml(x, b) {
   const s4 = b && b.top ? `<div style="display:grid;grid-template-columns:150px 1fr;gap:10px;align-items:center;font-size:13px">
       <span class="muted">search “${esc(b.top.phrase)}”</span>
       <span><b style="color:${b.acted ? "var(--red)" : "var(--text)"}">${b.top.rare ? `on ${b.top.days_on || 0} of the last 7 days` : `${b.top.ratio}× normal`}</b>${b.acted ? ` <span style="color:var(--red)">— people are acting</span>` : ""}</span></div>` : "";
-  return `<div style="display:grid;gap:6px;max-width:560px">
+  return `<div style="display:grid;gap:6px;max-width:600px">
     <span class="lbl" style="font-size:10px">From feeling to doing · of the posts about it, last 3 days</span>
-    ${steps.map(([l, v, c], i) => `<div style="display:grid;grid-template-columns:150px 1fr 48px;gap:10px;align-items:center;font-size:13px">
-      <span class="muted">${i ? "→ " : ""}${l}</span>
+    ${steps.map(([l, v, c], i) => `<div style="display:grid;grid-template-columns:minmax(0,230px) 1fr 48px;gap:10px;align-items:center;font-size:13px">
+      <span class="muted">${i ? "→ " : ""}${l}${i === 2 ? ` <span class="chip" style="font-size:10px;border:1px solid var(--amber);color:var(--amber)">predicts spread</span>` : ""}</span>
       <span style="background:var(--s3);border-radius:3px;height:12px;overflow:hidden"><span style="display:block;height:100%;width:${Math.round((v || 0) * 100)}%;background:${c}"></span></span>
       <b class="mono">${pct(v)}</b></div>`).join("")}${s4}</div>`;
 }
@@ -260,10 +260,10 @@ function meaningHtml(m, life) {
       ${(x.actions || []).length ? `<div>What they say they'll do: ${x.actions.map(g => `<span class="chip" style="border:1px solid var(--red)">${esc(g)}</span>`).join(" ")}</div>` : ""}
     </div>
     ${m.example ? `<div class="muted" style="font-size:13px">e.g. “${esc(m.example.slice(0, 220))}”</div>` : ""}
-    <div class="note-test"><b>Being tested.</b> Do these feelings tell how far a narrative spreads, and what it costs brands? The framework expects
-      <i>betrayal</i> and <i>saying they'll act</i> to matter more than plain anger. The first answers on cost come in late December, once the
-      brands it hit have 20 trading days behind them. Searches are recorded but not counted yet. Until then, read this panel as a description,
-      not a signal.</div>
+    <div class="note-test"><b>What the tests say.</b> <i>Saying they'll act</i> is the one feeling that predicts more stories in the
+      next 3 days, beyond the narrative's size (supported, 16 Dec 2026). Anger, mockery, fear and betrayal do not. Whether any
+      of them predicts what it costs brands is still being tested; the first answers come in late December. Searches are
+      recorded but not counted yet.</div>
     <div class="muted" style="font-size:12px">From ${m.posts} posts about it in the last 3 days, read by AI; a second AI model re-reads a sample every day.</div>`;
 }
 function moodPlayer(m) {

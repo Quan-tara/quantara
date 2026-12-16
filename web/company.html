@@ -205,10 +205,11 @@ function renderOutlook() {
       : `narratives carried ${Math.round(p.share_last * 100)}% of the food stories read in the last 3 days, ${Math.round(p.share_prev * 100)}% the 3 before · ${p.growing} growing faster than the rest${(p.top || []).length ? ": " + p.top.map(t => `“${t.name}”`).join(", ") : ""}`,
     path: p => !p.growing ? "no narrative is growing faster than the rest" : p.share_path == null ? `too few brands in their path yet (${p.brands || 0})`
       : `${Math.round(p.share_path * 100)}% of the brands in their path had trouble in the past year, against ${Math.round(p.share_all * 100)}% of all brands hit${(p.with_past || []).length ? " · " + p.with_past.slice(0, 5).join(", ") : ""}`,
-    crossing: p => p.waiting != null ? `left out until its test says supported (now: ${p.waiting.split(" — ")[0]})` : !p.growing ? "no narrative is growing" : `${p.crossed} of ${p.growing} growing narratives carried by 2+ groups of people`,
+    action: p => p.waiting != null ? `left out until its test says supported (now: ${p.waiting.split(" — ")[0]})` : p.score == null ? `too few narratives read yet (${p.narratives_read || 0})`
+      : `${Math.round(p.now * 100)}% of the people posting say they will act (boycott, switch, complain), against ${Math.round(p.usual * 100)}% usually${(p.top || []).length ? " · most: " + p.top.map(t => `“${t.name}” ${Math.round(t.action * 100)}%`).join(", ") : ""}`,
     crowd: p => !p.players ? `left out until players trade the ${p.bets || 0} narrative bets` : `${p.players} players · they lean ${sgn(p.lean)} points from our own chances`,
   };
-  const names = { momentum: "Momentum", path: "Brands in the path", crossing: "Crossing groups", crowd: "Crowd" };
+  const names = { momentum: "Momentum", path: "Brands in the path", action: "Saying they'll act", crowd: "Crowd" };
   const B = P._based_on;
   el.innerHTML = `<div class="row"><span class="verdict ${cls(d.label)}">${esc(d.label || "no outlook yet")}</span>
       <span class="mono sub">${d.outlook != null ? d.outlook.toFixed(0) + " / 100" : ""}${B ? ` · based on ${B.parts} of ${B.of} parts` : ""}</span></div>

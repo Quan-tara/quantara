@@ -201,10 +201,10 @@ function renderOutlook() {
   const P = d.parts || {};
   // 15 Dec 2026: the outlook reads the narratives, and only signals a test supports
   const info = {
-    momentum: p => p.last_3d == null ? "needs stories from narratives" : p.score == null ? `too few narrative stories yet (${p.last_3d + p.prev_3d})`
-      : `${p.last_3d} narrative stories in the last 3 days, ${p.prev_3d} the 3 before · ${p.growing} narratives growing${(p.top || []).length ? ": " + p.top.map(t => `“${t.name}”`).join(", ") : ""}`,
-    path: p => !p.growing ? "no narrative is growing" : (p.with_past || []).length ? `in the path of growing narratives, with trouble in the past year: ${p.with_past.join(", ")}`
-      : `${p.brands} brands in the path of ${p.growing} growing narratives; none with trouble in the past year`,
+    momentum: p => p.last_3d == null ? "needs stories from narratives" : p.score == null ? `too few stories yet to compare`
+      : `narratives carried ${Math.round(p.share_last * 100)}% of the food stories read in the last 3 days, ${Math.round(p.share_prev * 100)}% the 3 before · ${p.growing} growing faster than the rest${(p.top || []).length ? ": " + p.top.map(t => `“${t.name}”`).join(", ") : ""}`,
+    path: p => !p.growing ? "no narrative is growing faster than the rest" : p.share_path == null ? `too few brands in their path yet (${p.brands || 0})`
+      : `${Math.round(p.share_path * 100)}% of the brands in their path had trouble in the past year, against ${Math.round(p.share_all * 100)}% of all brands hit${(p.with_past || []).length ? " · " + p.with_past.slice(0, 5).join(", ") : ""}`,
     crossing: p => p.waiting != null ? `left out until its test says supported (now: ${p.waiting.split(" — ")[0]})` : !p.growing ? "no narrative is growing" : `${p.crossed} of ${p.growing} growing narratives carried by 2+ groups of people`,
     crowd: p => !p.players ? `left out until players trade the ${p.bets || 0} narrative bets` : `${p.players} players · they lean ${sgn(p.lean)} points from our own chances`,
   };

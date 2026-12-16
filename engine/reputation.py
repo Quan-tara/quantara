@@ -12,9 +12,10 @@ AI reads it as trouble for a US food or drink company, under the company the AI 
 many entries carry it. The normal level restarts with these rules (INDEX_RULES).
 
 OUTLOOK (0–100) — 15 Dec 2026: built from NARRATIVES (the platform's unit), and only from signals a test supports:
-  momentum  35%  the narratives' stories in the last 3 days vs the 3 before (supported: last 3 days predict the next 3)
-  path      25%  brands in the path of GROWING narratives that had trouble in the year before (supported: path
-                 dependence — such brands draw more coverage); each such brand = 20
+  momentum  35%  the narratives' SHARE of all stories read, last 3 days vs the 3 before (supported: last 3 days predict
+                 the next 3); a share, so reading more stories is not growth (16 Dec 2026)
+  path      25%  of the brands in the path of GROWING narratives, the share with trouble in the year before, against
+                 that share among all brands the narratives hit (supported: path dependence)
   crossing  15%  growing narratives already carried by 2+ groups of people — counted only once its test says supported
   crowd     25%  players' prices on the narrative bets — counted only once players trade them
 A part without data, or whose test has not said "supported", is shown and left out; the others are re-weighted.
@@ -299,39 +300,60 @@ def one_event_once(rows, encode=None, line=None):
 # ─────────────────────────────────────────────
 def _narrative_counts(session, now):
     """{belief id: (stories in the last 3 days, in the 3 days before, name, brands hit in the last 7 days)} for live
-    narratives (merged narratives counted under the one kept)."""
+    narratives (merged narratives counted under the one kept), plus "_all": every story read in each window — narrative or
+    not — so a change in how many stories WE read (a wider intake) is not taken for growth in the world."""
     from engine import beliefs as B
-    out, cache = {}, {}
+    out, cache, all_ = {}, {}, [0, 0]
     for bid, ts, brand in session.query(B.BeliefLink.belief_id, B.BeliefLink.ts, B.BeliefLink.brand).filter(
-            B.BeliefLink.belief_id.isnot(None), B.BeliefLink.ts >= now - 7 * DAY, B.BeliefLink.ts <= now).all():
+            B.BeliefLink.ts >= now - 7 * DAY, B.BeliefLink.ts <= now).all():
+        w = 0 if ts >= now - 3 * DAY else 1 if ts >= now - 6 * DAY else None
+        if w is not None:
+            all_[w] += 1
+        if bid is None:
+            continue
         if bid not in cache:
             cache[bid] = B._resolve(session, bid)
         b = cache[bid]
         if b is None or b.retired is not None:
             continue
         x = out.setdefault(b.id, [0, 0, b.name, set()])
-        if ts >= now - 3 * DAY:
-            x[0] += 1
-        elif ts >= now - 6 * DAY:
-            x[1] += 1
+        if w is not None:
+            x[w] += 1
         if brand:
             x[3].add(brand.strip())
+    out["_all"] = all_
     return out
 
 
+GROW_X = 1.25        # a narrative is growing when its SHARE of the stories read rose by a quarter or more
+
+
+def _narratives(counts):
+    return {k: v for k, v in counts.items() if k != "_all"}
+
+
 def _growing(counts):
-    return {k: v for k, v in counts.items() if v[0] > v[1] and v[0] >= 2}
+    tl, tp = counts.get("_all", [0, 0])
+    if not tl or not tp:
+        return {}
+    return {k: v for k, v in _narratives(counts).items() if v[0] >= 2 and v[0] / tl > GROW_X * v[1] / tp}
 
 
 def _momentum(session, now, counts):
-    """All live narratives together: stories in the last 3 days vs the 3 before. Equal = 50, double = 100, half = 0."""
-    last, prev = sum(v[0] for v in counts.values()), sum(v[1] for v in counts.values())
-    if last + prev < 5:
-        return None, {"last_3d": last, "prev_3d": prev}
-    g = (last - prev) / max(prev, 3)
-    top = sorted(_growing(counts).items(), key=lambda kv: -(kv[1][0] - kv[1][1]))[:3]
-    return max(0.0, min(100.0, 50 + 50 * g)), {"last_3d": last, "prev_3d": prev, "growing": len(_growing(counts)),
-                                               "top": [{"id": k, "name": v[2], "last_3d": v[0], "prev_3d": v[1]} for k, v in top]}
+    """16 Dec 2026: the narratives' SHARE of all stories read, last 3 days vs the 3 before — so reading more stories is not
+    growth. On a log scale: the same share = 50, double = 75, four times = 100 (half = 25)."""
+    tl, tp = counts.get("_all", [0, 0])
+    nar = _narratives(counts)
+    last, prev = sum(v[0] for v in nar.values()), sum(v[1] for v in nar.values())
+    info = {"last_3d": last, "prev_3d": prev, "read_last_3d": tl, "read_prev_3d": tp}
+    if last + prev < 5 or tl < 10 or tp < 10 or not prev:
+        return None, info
+    sl, sp = last / tl, prev / tp
+    g = _growing(counts)
+    top = sorted(g.items(), key=lambda kv: -(kv[1][0] / tl - kv[1][1] / tp))[:3]
+    return max(0.0, min(100.0, 50 + 25 * math.log2(sl / sp))), info | {
+        "share_last": round(sl, 3), "share_prev": round(sp, 3), "growing": len(g),
+        "top": [{"id": k, "name": v[2], "last_3d": v[0], "prev_3d": v[1]} for k, v in top]}
 
 
 def _past_trouble(session, brands, now):
@@ -349,12 +371,20 @@ def _past_trouble(session, brands, now):
 
 
 def _path(session, now, counts):
+    """16 Dec 2026: most famous brands had some trouble in the past year, so a COUNT of them only measured fame. Now: the
+    share of brands in the path of growing narratives with a troubled past, against the same share among all brands the
+    narratives hit this week. The same share = 50; every 10 points more = +10."""
     grow = _growing(counts)
-    brands = set().union(*[v[3] for v in grow.values()]) if grow else set()
     if not grow:
-        return 0.0, {"growing": 0, "brands": 0, "with_past": []}
-    past = _past_trouble(session, brands, now)
-    return min(100.0, 20.0 * len(past)), {"growing": len(grow), "brands": len(brands), "with_past": past[:8]}
+        return None, {"growing": 0}
+    path = set().union(*[v[3] for v in grow.values()])
+    every = set().union(*[v[3] for v in _narratives(counts).values()])
+    if len(path) < 3 or len(every) < 5:
+        return None, {"growing": len(grow), "brands": len(path)}
+    pp, pe = _past_trouble(session, path, now), _past_trouble(session, every, now)
+    sp, se = len(pp) / len(path), len(pe) / len(every)
+    return max(0.0, min(100.0, 50 + 100 * (sp - se))), {"growing": len(grow), "brands": len(path), "with_past": pp[:8],
+                                                         "share_path": round(sp, 2), "share_all": round(se, 2)}
 
 
 def _verdict(session, key):
@@ -373,7 +403,7 @@ def _crossing(session, now, counts):
     from engine.communities import for_belief
     grow = list(_growing(counts))[:10]
     if not grow:
-        return 0.0, {"growing": 0, "crossed": 0}
+        return None, {"growing": 0, "crossed": 0}
     crossed = 0
     for bid in grow:
         try:

@@ -213,7 +213,8 @@ def _current(session, now):
     known = {r.key: r.name for r in session.query(ConstellationName).all() if (r.ts or 0) >= NAME_SINCE}
     try:                                   # 17 Dec 2026: people see a narrative by its headline, here too
         from engine.narrative_voice import for_ids
-        heads = {i: v["headline"] for i, v in for_ids(session, list(names)).items() if v.get("headline")}
+        heads = {i: v.get("belief_line") or v["headline"] for i, v in for_ids(session, list(names)).items()
+                 if v.get("belief_line") or v.get("headline")}
         names = {i: heads.get(i) or n for i, n in names.items()}
     except Exception as e:
         session.rollback()

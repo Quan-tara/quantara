@@ -20,9 +20,11 @@ from sqlalchemy import Column, Float, Integer, String, Text
 
 from db.database import Base
 
-V = 5                    # version of the prompt below: a higher one rewrites every narrative once (3 = quotes: US food only;
+V = 6                    # version of the prompt below: a higher one rewrites every narrative once (3 = quotes: US food only;
                          # 4 = a click headline from the freshest detail — read like a news outlet, dropped;
-                         # 5 = 17 Dec 2026: the belief as gossip — passed on the way people tell it to each other)
+                         # 5 = 17 Dec 2026: the belief as gossip — passed on the way people tell it to each other;
+                         # 6 = 17 Dec 2026: gossip + the case behind it ("…, like that $7 chalupa at Taco Bell") + a
+                         #     question that invites people in)
                          # (2: the headline is the belief, never one brand — the brand goes in "what's new")
 REDO_H = 3               # a narrative's text is rewritten at most this often (when a newer story joined it)
 MAX_PER_RUN = 4
@@ -39,7 +41,10 @@ class NarrativeVoice(Base):
     __tablename__ = "narrative_voice"
 
     belief_id    = Column(Integer, primary_key=True)
-    headline     = Column(String(140), nullable=True)
+    headline     = Column(String(320), nullable=True)      # what people see: the belief line + the case behind it
+    belief_line  = Column(String(160), nullable=True)      # the belief as gossip — kept while the belief is the same
+    case_line    = Column(String(160), nullable=True)      # the case people are talking about now — moves with the stories
+    ask          = Column(String(140), nullable=True)      # the question that invites people in
     new          = Column(String(220), nullable=True)
     quote_text   = Column(Text, nullable=True)
     quote_handle = Column(String(120), nullable=True)
@@ -51,33 +56,53 @@ class NarrativeVoice(Base):
 
 _PROMPT = """You write what people see for a narrative on a site where regular Americans follow trouble at food brands.
 A narrative is a BELIEF people pass on to each other — bigger than any one company, it jumps from brand to brand. The
-stories below are only its evidence.
+stories below are its evidence.
 
 The belief (neutral wording, used inside the site): "{claim}"
 Recent stories that carry it, newest first:
 {stories}
-
-Write:
-- "headline": the BELIEF told as GOSSIP — the way one person passes it on to another over coffee or in a group chat.
-  At most 16 words. Gossip has a hearsay frame ("Apparently…", "Word is…", "Everyone's saying…", "Heard that…",
-  "Ever notice…?"), a "they" doing something to "us"/"you", and the feeling inside it. It is the BELIEF, not this week's
-  event: it must still be true to the narrative when next week's stories arrive. About a kind of company (stores, fast-food
-  chains, grocery chains, snack makers…), NO brand name, no numbers or dates from one story.
-  Never more than the belief says — the hearsay frame shows it is what people say, not a fact the site states.
-  NOT a news headline, NOT a report ("People believe that…", "Consumers say…"), NOT a slogan. Everyday words — no jargon
-  ("surveillance pricing", "shrinkflation", "dynamic pricing", "consumers", "narrative"). No exclamation marks, no ALL CAPS.
+{keep}
+Real gossip always comes with the case that set it off: "Did you hear about the $7 chalupa? Fast food just takes advantage
+of us now." Write three parts that are shown together as one title, plus a question:
+- "belief": the BELIEF told as GOSSIP, the way one person passes it on to another over coffee or in a group chat. At most
+  14 words. A hearsay frame ("Apparently…", "Word is…", "Everyone's saying…", "Heard that…", "Ever notice…?"), a "they"
+  doing something to "us"/"you", the feeling inside it. About a kind of company (fast-food chains, grocery chains, stores,
+  snack makers…) — NO brand name, no numbers from one story: it must still fit when next week's stories arrive.
+  NOT a news headline, NOT a report ("People believe that…"), NOT a slogan.
+- "case": the case people are talking about right now — the most striking recent story — that makes the belief concrete.
+  At most 12 words, it MAY name the brand and the concrete detail (a price, a product, what was found). It continues the
+  belief: start with a small linking word ("like", "and", "now", "the latest:"), lower case, unless the belief ends with
+  "?" — then it is its own short sentence ("Now it's lead in cinnamon."). Only what the story says: a claim or lawsuit
+  stays one ("is accused of", "got sued over").
+- "ask": one short question (at most 9 words) to the reader that invites them to add what THEY have seen or think
+  ("Paid more for less lately? Where?", "Do you still trust the label?", "What's changed at your store?"). Not a yes/no
+  quiz about the news, never leading people to attack someone.
 - "new": one short sentence, at most 20 words: what happened in the newest story, naming its brand, in plain words.
-  Only what the story says: if it is a suspicion or a claim, keep it one ("fans think...", "people say...").
+Everyday words everywhere — no jargon ("surveillance pricing", "shrinkflation", "dynamic pricing", "consumers",
+"narrative"). No exclamation marks, no ALL CAPS.
 {quote_part}
-Not like this — a news headline: "1,000 jobs cut right before Christmas, while your grocery bill keeps climbing"
-Not like this — a report: "Restaurants and stores are using secret software to hike your food prices"
-Like this (from other narratives):
-"Word is the tariff refunds went to the stores, not to us"
-"Apparently what you pay depends on what their app knows about you"
-"Ever notice we're always the last to hear what was in the food?"
-"Everyone's saying the chains cut staff and still raise prices"
-"Heard another favorite spot is closing, and only the chains can afford to stay"
-Answer JSON only: {{"headline": "...", "new": "..."{quote_json}}}"""
+Shown together, for example:
+"Word is fast food charges crazy prices for awful food, like that $7 chalupa at Taco Bell" — "Paid more for less lately? Where?"
+"Apparently restaurants use secret software to set what you pay, and Denny's just got sued over it" — "Noticed prices changing on you?"
+"Ever notice we only hear what's in our food after it's on the shelf? Now it's lead in cinnamon." — "Do you still trust the label?"
+Answer JSON only: {{"belief": "...", "case": "...", "ask": "...", "new": "..."{quote_json}}}"""
+
+_KEEP = """
+The belief line is already written and stays the same (the belief has not changed): "{line}" — answer it again as "belief",
+exactly, and write the case, ask and new for the stories now.
+"""
+
+
+def title(belief, case):
+    """The belief line and the case behind it, as one title."""
+    b, c = (belief or "").strip(), (case or "").strip()
+    if not c:
+        return b
+    if not b:
+        return c[:1].upper() + c[1:]
+    if b[-1] in "?.!":
+        return f"{b} {c[:1].upper() + c[1:]}"
+    return f"{b}, {c}"
 
 _QUOTE = """- "quote": the number of the ONE post below that best says this belief in a real person's words - clear on its own,
   on topic, about FOOD OR DRINK in the UNITED STATES (not medicine or devices, not another country), no insults at a private
@@ -138,7 +163,9 @@ def write(session, b, now, ask=None):
         return None
     stories = "\n".join(f'- {time.strftime("%d %b", time.gmtime(l.ts))} [{l.brand or "?"}] {(l.title or "")[:200]}' for l in links[:6])
     posts = _posts(session, ids, now)
-    prompt = _PROMPT.format(claim=b.claim or b.name, stories=stories,
+    old = session.get(NarrativeVoice, b.id)
+    kept = old.belief_line if old is not None and (old.v or 0) == V and old.belief_line else None
+    prompt = _PROMPT.format(claim=b.claim or b.name, stories=stories, keep=_KEEP.format(line=kept) if kept else "",
                             quote_part=_QUOTE.format(posts="\n".join(f'{i + 1}. "{p["text"]}"' for i, p in enumerate(posts))) if posts else "",
                             quote_json=', "quote": 0' if posts else "")
     if ask is None:
@@ -148,11 +175,10 @@ def write(session, b, now, ask=None):
         res = ask(prompt, max_tokens=260)
     except Exception:
         res = None
-    head = _clean((res or {}).get("headline"), 140)
-    old = session.get(NarrativeVoice, b.id)
-    if head and old is not None and (old.v or 0) == V and old.headline:
-        head = old.headline           # the belief has not changed: its gossip line stays; only what's new moves
-    if not head:
+    res = res if isinstance(res, dict) else {}
+    line = kept or _clean(res.get("belief") or res.get("headline"), 160)   # the belief has not changed: its line stays
+    case = _clean(res.get("case"), 160)
+    if not line or not case:
         try:
             from engine.narratives import _ask_state
             _state["last"] = f"the AI gave no usable answer ({_ask_state.get('last_error') or '?'}) — tried again next run"
@@ -167,7 +193,8 @@ def write(session, b, now, ask=None):
     except (TypeError, ValueError):
         q = None
     row = session.get(NarrativeVoice, b.id) or NarrativeVoice(belief_id=b.id)
-    row.headline, row.new = head, _clean((res or {}).get("new"), 220)
+    row.belief_line, row.case_line, row.ask = line, case, _clean(res.get("ask"), 140)
+    row.headline, row.new = title(line, case)[:320], _clean(res.get("new"), 220)
     row.quote_text, row.quote_handle, row.quote_uri = (q["text"], q["handle"], q["uri"]) if q else (None, None, None)
     row.basis, row.v, row.ts = links[0].sid, V, now
     session.merge(row)
@@ -239,7 +266,7 @@ def for_ids(session, ids):
     except Exception:
         session.rollback()
         return {}
-    return {r.belief_id: {"headline": r.headline, "new": r.new,
+    return {r.belief_id: {"headline": r.headline, "new": r.new, "belief_line": r.belief_line, "ask": r.ask,
                           "quote": {"text": r.quote_text, "handle": r.quote_handle, "url": post_url(r.quote_handle, r.quote_uri)}
                           if r.quote_text else None} for r in rows}
 

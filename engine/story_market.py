@@ -352,6 +352,9 @@ def pay_all_or_nothing(session, sid, yes, refund=False):
     return n
 
 
+STORY_BETS_OPEN = False      # 17 Dec 2026: bets are on the narrative; a story is its evidence (held story bets can be sold)
+
+
 def trade(user_id, sid, side, action, units):
     side, action = (side or "").upper(), (action or "").upper()
     if side not in SIDES or action not in ("OPEN", "CLOSE"):
@@ -369,6 +372,9 @@ def trade(user_id, sid, side, action, units):
         n = subject(session, sid)
         if not n:
             raise TradeError("story not listed")
+        if action == "OPEN" and not STORY_BETS_OPEN and isinstance(n, Narrative) and not sid.startswith("nb"):
+            # 17 Dec 2026: stories are the evidence inside a narrative — bets are on the narrative; held ones can be sold
+            raise TradeError("Bets are on the narrative now — open its page to bet")
         ok, why, _ = trading_state(n, now)
         if not ok:
             raise TradeError(f"Trading closed — {why}")

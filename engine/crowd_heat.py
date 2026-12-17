@@ -49,6 +49,7 @@ def _markets(session, belief_id):
     from engine.narrative_bets import NarrativeBet, RETIRED_KINDS
     ids = _ids_into(session, belief_id)
     sids = [s for (s,) in session.query(BeliefLink.sid).filter(BeliefLink.belief_id.in_(ids)).all()]
+    # 17 Dec 2026: nobody opens story bets any more; positions still held on listed stories count until they settle
     listed = [s for (s,) in session.query(Narrative.sid).filter(Narrative.sid.in_(sids), Narrative.status == "LISTED").all()] if sids else []
     bets = [b for (b,) in session.query(NarrativeBet.id).filter(NarrativeBet.belief_id.in_(ids), NarrativeBet.status == "OPEN",
                                                                   NarrativeBet.kind.notin_(RETIRED_KINDS)).all()]

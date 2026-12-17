@@ -85,15 +85,30 @@ def domain(link):
         return ""
 
 
-def post(user_id, sid, body, verdict=None, parent_id=None, kind=None, link=None):
-    """kind: 'YES' / 'NO' for evidence, 'COUNTER' on a reply to evidence (takes the other side)."""
+TALK_KINDS = ("SEEN", "NOPE")     # 17 Dec 2026: on a narrative's thread — "I've seen this" / "I don't buy it"
+
+
+def post(user_id, sid, body, verdict=None, parent_id=None, kind=None, link=None, place=None):
+    """kind: 'YES' / 'NO' for evidence, 'COUNTER' on a reply to evidence (takes the other side); on a narrative's thread
+    (sid "b<id>", engine/narrative_talk) 'SEEN' (with an optional place or brand) or 'NOPE'."""
+    from engine.narrative_talk import belief_of_sid
+    bid = belief_of_sid(sid)
     body = (body or "").strip()
     if not (link or "").strip():
         body, link = _link_from_body(body)
     link = _clean_link(link)
     kind = (kind or "").upper() or None
-    if kind and kind not in KINDS + ("COUNTER",):
+    if bid is not None:
+        if kind and kind not in TALK_KINDS:
+            raise CommentError("On a narrative: a comment, I've seen this, or I don't buy it")
+        if kind and parent_id:
+            raise CommentError("Replies are plain comments")
+        place = ((" ".join((place or "").split())[:80]) or None) if kind == "SEEN" else None
+        verdict = None
+    elif kind and kind not in KINDS + ("COUNTER",):
         raise CommentError("Evidence must be for YES or NO")
+    else:
+        place = None
     if not body:
         raise CommentError("Write something first")
     if len(body) > MAX_LEN:
@@ -104,8 +119,17 @@ def post(user_id, sid, body, verdict=None, parent_id=None, kind=None, link=None)
     s = SessionLocal()
     try:
         now = time.time()
-        if not s.query(Narrative).filter(Narrative.sid == sid).first():
-            raise CommentError("Comments open once a story is listed")
+        if bid is not None:
+            from engine.beliefs import _resolve
+            if not _resolve(s, bid):
+                raise CommentError("Narrative not found")
+        else:
+            st = s.query(Narrative).filter(Narrative.sid == sid).first()
+            if not st:
+                raise CommentError("Comments open once a story is listed")
+            if st.status != "SPOTTED":
+                # 17 Dec 2026: one conversation per narrative — a story is its evidence; old story threads stay readable
+                raise CommentError("The talk is on the story's narrative now — open it from this page")
         if s.get(StoryCommentBlock, user_id):
             raise CommentError("You can't comment right now")
         last = (s.query(StoryComment).filter(StoryComment.user_id == user_id)
@@ -117,7 +141,7 @@ def post(user_id, sid, body, verdict=None, parent_id=None, kind=None, link=None)
             if not par or par.sid != sid or par.deleted:
                 raise CommentError("The comment you reply to is gone")
             if kind == "COUNTER":
-                if par.kind not in KINDS:
+                if par.kind not in KINDS or bid is not None:
                     raise CommentError("Counter-arguments answer evidence")
                 kind = "NO" if par.kind == "YES" else "YES"
             parent_id = par.parent_id or par.id          # keep replies one level deep
@@ -128,8 +152,15 @@ def post(user_id, sid, body, verdict=None, parent_id=None, kind=None, link=None)
                                              StoryPosition.status == "OPEN", StoryPosition.units > 0).first())
         c = StoryComment(sid=sid, user_id=user_id, parent_id=parent_id, body=body, verdict=verdict,
                          side=pos.side if pos else None, units=pos.units if pos else None, ts=now,
-                         kind=kind, link=link, useful=0)
+                         kind=kind, link=link, useful=0, place=place)
         s.add(c)
+        s.flush()
+        if bid is not None:
+            try:                                           # a "seen" naming a brand the news hasn't tied to it: a call
+                from engine.narrative_talk import on_post
+                on_post(s, c, bid, now)
+            except Exception as e:
+                print(f"⚠️ narrative call: {e}")
         s.commit()
         return c.id
     finally:
@@ -143,8 +174,8 @@ def vote_useful(user_id, comment_id):
         c = s.get(StoryComment, int(comment_id))
         if not c or c.deleted:
             raise CommentError("Comment not found")
-        if c.kind not in KINDS:
-            raise CommentError("Only evidence can be marked useful")
+        if c.kind not in KINDS + TALK_KINDS:
+            raise CommentError("Only evidence and reports can be marked useful")
         if c.user_id == user_id:
             raise CommentError("You can't vote for your own evidence")
         v = (s.query(StoryCommentVote).filter(StoryCommentVote.comment_id == c.id,
@@ -277,7 +308,8 @@ def thread(sid, viewer_id=None, name_of=lambda uid: str(uid)):
                  "deleted": c.deleted, "held": (not c.deleted) and c.reports >= REPORT_HIDE,
                  "reported": c.id in mine_reported, "replies": [],
                  "kind": c.kind, "useful": c.useful or 0, "voted": c.id in mine_voted,
-                 "called": c.called, "lead_s": c.lead_s, "bonus": c.bonus}
+                 "called": c.called, "lead_s": c.lead_s, "bonus": c.bonus, "place": c.place,
+                 "user_id": c.user_id}
             body, link = c.body, c.link
             if not link:                                 # older posts: link written inside the text
                 try:
@@ -313,7 +345,12 @@ def thread(sid, viewer_id=None, name_of=lambda uid: str(uid)):
         for k in KINDS:
             side = sorted([x for x in ev if x["kind"] == k], key=lambda x: (-x["useful"], x["ts"]))
             strongest[k] = {k_: side[0][k_] for k_ in ("id", "name", "body", "link", "domain", "useful", "ts", "called")} if side else None
-        return {"comments": top, "tally": tally, "count": sum(1 + len(t["replies"]) for t in top),
+        latest = {}                                   # narrative threads: each player's latest word counts once
+        for t in sorted(top, key=lambda x: x["ts"]):
+            if t["kind"] in TALK_KINDS and not t["deleted"]:
+                latest[t["user_id"]] = t["kind"]
+        talk = {k: sum(1 for v in latest.values() if v == k) for k in TALK_KINDS}
+        return {"comments": top, "tally": tally, "count": sum(1 + len(t["replies"]) for t in top), "talk": talk,
                 "strongest": strongest, "evidence": {k: sum(1 for x in ev if x["kind"] == k) for k in KINDS},
                 "moderator": mod, "blocked": blocked_me,
                 "rules": {"max_len": MAX_LEN, "cooldown_s": COOLDOWN_S, "report_hide": REPORT_HIDE}}

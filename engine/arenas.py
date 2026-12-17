@@ -649,7 +649,8 @@ def collect_all_arenas():
                          ("impact per narrative", "engine.impact"), ("loss model", "engine.loss"),
                          ("sales test", "engine.sales_test"), ("players' lean", "engine.crowd_heat"),
                          ("does it predict", "engine.predict_test"), ("narrative lives", "engine.narrative_archive"),
-                         ("constellations", "engine.constellations"), ("narrative reach", "engine.reach")):
+                         ("constellations", "engine.constellations"), ("narrative reach", "engine.reach"),
+                         ("players' calls", "engine.narrative_talk")):
         ni.beat(_label)
         try:
             import importlib

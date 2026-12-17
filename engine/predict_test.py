@@ -464,6 +464,12 @@ def _tip_signal(session, now):
     return rep
 
 
+def _acts(session, now):
+    """17 Dec 2026: past episodes where people acted (boycott, lawsuit, officials, a forced change) vs those that stayed talk."""
+    from engine.acts import test_backtest
+    return test_backtest(session, now)
+
+
 def _score_vs_outlets(session, now):
     """13 Dec 2026: does the index's story score add anything to the plain outlet count? (engine/history_test)"""
     from engine.history_test import score_vs_outlets
@@ -492,6 +498,7 @@ def build(session, now=None):
                     ("meaning_damage", _mn("test_meaning_damage")),
                     ("transmission_crisis_responses", _mn("test_crisis_responses")),
                     ("transmission_switching_costs", _mn("test_switching")),
+                    ("transmission_acts_vs_talk", _acts),
                     ("product_basis_risk", _pr("test_basis_risk")),
                     ("product_protection_backtest", _pr("test_protection")),
                     ("product_bad_case", _pr("test_bad_case")),

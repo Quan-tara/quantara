@@ -164,25 +164,42 @@ def _social(session):
     return round(social, 2), rows[:KEEP_TOP]
 
 
-# ───────────────────────────── 15 Dec 2026: the same event in other words ─────────────────────────────
+# ───────────────────────────── the same event in other words (15 Dec 2026; across companies 17 Dec 2026) ─────────────────
 # Headlines that mean the same event in different words ("DoorDash sued over AI-powered data breach", "A class action
 # alleges a DoorDash data breach affected 273 million accounts") sit below the same-event line of the headline model, so
-# one breach counted four times. Two counting stories can only be the same event when they are about the same company:
-# for each company with 2+ counting stories the AI says which report the same event — one call per reading at most, only
-# when a company's set of stories changed (kept in IndexSame) — and the strongest copy counts.
-_SAME_EVENT = """Headlines about US food & drink companies, grouped by company:
+# one breach counted four times. And one recall sold at several stores carries a different company in each article
+# ("bread recalled at Wegmans", "… at Walmart", "… at Aldi"), so the same aluminium-in-bread recall counted three times.
+# Every counting story is placed once into an event by the AI: each NEW story is read against the stories already placed
+# (one call per reading, only when new stories come in), its event is kept (IndexEvent), and each event counts once —
+# its strongest copy.
+EVENT_N = 30          # the strongest counting stories placed into events (folding can lift a lower one into the top 15)
+EVENT_NEW_MAX = 12    # new stories read per call; the rest come with the next reading
+EVENT_V = 1
+
+_SAME_EVENT = """Headlines from US news about food & drink companies:
 {lines}
 
-Within each company, which headlines report the SAME event — the same recall, lawsuit, breach, closure, price move or
-incident — even in different words? Different events about the same company are NOT the same.
-Answer JSON only: {{"same": [[1, 3], [2, 4]]}} (numbers from the list; [] if none)"""
+Stories 1–{known} are already sorted. For each story from {first} on: does it report the SAME EVENT as an earlier story in
+this list? The same event = the same recall of the same product (also when sold at different stores or under different store
+brands), the same lawsuit, outbreak, breach, closure wave or price row — including follow-ups about it (the company's reply,
+its share price falling over it, new lawsuits over the same recall). Two different events about the same company are NOT the
+same; two companies hit by one recall ARE.
+Answer JSON only: {{"same": [{{"n": <later story>, "as": <earlier story>}}]}} — only stories that repeat an earlier one; [] if none."""
 
 
-class IndexSame(Base):
+class IndexSame(Base):                                   # 15–17 Dec 2026, within one company (kept: the table exists)
     __tablename__ = "index_same"
-    key    = Column(String(16), primary_key=True)        # hash of one company's sorted story ids
-    groups = Column(Text, nullable=True)                 # JSON [[sid, sid…]]
+    key    = Column(String(16), primary_key=True)
+    groups = Column(Text, nullable=True)
     ts     = Column(Float, nullable=False)
+
+
+class IndexEvent(Base):
+    __tablename__ = "index_event"
+    sid   = Column(String(16), primary_key=True)         # a counting story
+    event = Column(String(16), nullable=False)           # the event it reports: the id of its event's first story
+    ts    = Column(Float, nullable=False)
+    v     = Column(Float, nullable=True)
 
 
 def _co(x):
@@ -190,60 +207,55 @@ def _co(x):
 
 
 def same_event_by_ai(session, rows, ask=None, now=None):
-    """Folds counting stories the AI reads as one event (same company only). rows: strongest first. → folded count."""
-    import hashlib
+    """Folds counting stories that report one event, across companies. rows: strongest first. → how many were folded."""
     now = now or time.time()
-    IndexSame.__table__.create(bind=session.get_bind(), checkfirst=True)
-    by = {}
-    for x in rows:
-        if (x.get("weighted") or 0) > 0 and _co(x):
-            by.setdefault(_co(x), []).append(x)
-    by = {c: xs for c, xs in by.items() if len(xs) >= 2}
-    if not by:
+    IndexEvent.__table__.create(bind=session.get_bind(), checkfirst=True)
+    live = [x for x in rows if (x.get("weighted") or 0) > 0][:EVENT_N]
+    if len(live) < 2:
         return 0
-    keys = {c: hashlib.sha1(",".join(sorted(str(x["sid"]) for x in xs)).encode()).hexdigest()[:16] for c, xs in by.items()}
-    known = {r.key: json.loads(r.groups or "[]") for r in
-             session.query(IndexSame).filter(IndexSame.key.in_(list(keys.values()))).all()}
-    todo = [c for c in by if keys[c] not in known]
-    if todo:
+    sid_of = lambda x: str(x["sid"])[:16]
+    ev = {r.sid: r.event for r in session.query(IndexEvent).filter(IndexEvent.sid.in_([sid_of(x) for x in live])).all()
+          if (r.v or 0) == EVENT_V}
+    known = [x for x in live if sid_of(x) in ev]
+    new = [x for x in live if sid_of(x) not in ev][:EVENT_NEW_MAX]
+    if new and (known or len(new) >= 2):
         if ask is None:
             from engine.narratives import ask_json as ask
-        num, lines = [], []
-        for c in todo:
-            lines.append(f"{by[c][0].get('company')}:")
-            for x in by[c][:8]:
-                num.append((c, x))
-                lines.append(f"  {len(num)}. {(x.get('title') or '')[:180]}")
+        order = known + new
+        lines = [f"{i}. {(x.get('title') or '')[:180]}" + (f"  [{x.get('company')}]" if x.get("company") else "")
+                 for i, x in enumerate(order, 1)]
         try:
-            res = ask(_SAME_EVENT.format(lines="\n".join(lines)), max_tokens=60 + 8 * len(num))
+            res = ask(_SAME_EVENT.format(lines="\n".join(lines), known=len(known), first=len(known) + 1),
+                      max_tokens=80 + 12 * len(new))
         except Exception:
             res = None
         if isinstance(res, dict) and isinstance(res.get("same"), list):
-            found = {c: [] for c in todo}
+            link = {}
             for g in res["same"]:
                 try:
-                    idx = sorted({int(i) for i in g if 1 <= int(i) <= len(num)})
-                except (TypeError, ValueError):
+                    n_, a_ = int(g.get("n")), int(g.get("as"))
+                except (TypeError, ValueError, AttributeError):
                     continue
-                cs = {num[i - 1][0] for i in idx}
-                if len(idx) >= 2 and len(cs) == 1:          # never across companies
-                    found[cs.pop()].append([str(num[i - 1][1]["sid"]) for i in idx])
-            for c in todo:
-                session.merge(IndexSame(key=keys[c], groups=json.dumps(found[c]), ts=now))
-                known[keys[c]] = found[c]
+                if len(known) < n_ <= len(order) and 1 <= a_ < n_:   # only a new story, only to an earlier one
+                    link[n_] = a_
+            for i in range(len(known) + 1, len(order) + 1):        # in order, so a chain ends at a placed story
+                x = order[i - 1]
+                ev[sid_of(x)] = ev[sid_of(order[link[i] - 1])] if i in link else sid_of(x)
+                session.merge(IndexEvent(sid=sid_of(x), event=ev[sid_of(x)], ts=now, v=EVENT_V))
             session.commit()
+    groups = {}
+    for x in live:
+        if sid_of(x) in ev:
+            groups.setdefault(ev[sid_of(x)], []).append(x)
     folded = 0
-    for c, xs in by.items():
-        sid_row = {str(x["sid"]): x for x in xs}
-        for g in known.get(keys[c]) or []:
-            live = [sid_row[s_] for s_ in g if s_ in sid_row and (sid_row[s_].get("weighted") or 0) > 0]
-            if len(live) < 2:
-                continue
-            live.sort(key=lambda x: -x["weighted"])
-            for x in live[1:]:
-                x["weighted"], x["same_as"] = 0.0, live[0]["sid"]
-                x["gate"] = f"same event as “{(live[0].get('title') or '')[:80]}”"
-                folded += 1
+    for xs in groups.values():
+        if len(xs) < 2:
+            continue
+        xs.sort(key=lambda x: -x["weighted"])
+        for x in xs[1:]:
+            x["weighted"], x["same_as"] = 0.0, xs[0]["sid"]
+            x["gate"] = f"same event as “{(xs[0].get('title') or '')[:80]}”"
+            folded += 1
     if folded:
         rows.sort(key=lambda x: x["weighted"], reverse=True)
     return folded
@@ -332,13 +344,26 @@ GROW_X = 1.25        # a narrative is growing when its SHARE of the stories read
 # 17 Dec 2026: when WHICH stories count changes, the 3 days before and the 3 days after are not like with like — the
 # narratives read only counting stories, so on 14 Dec (real food stories first) the share carrying a narrative doubled
 # overnight. Momentum and the path wait until both their 3-day windows lie after the latest change (this date, or the
-# index's own rules start). Set it again whenever what counts changes.
+# index's own rules start). Each later change gets a new COUNT_RULES name: its start is written on the first reading with it.
 COLLECT_SINCE = 1797346800.0           # 15 Dec 2026 15:00 UTC: one event counted once (after 14 Dec: food stories first)
+COUNT_RULES = "count-2026-12-17"       # one event once across companies; no reading by meaning → a named brand is needed;
+                                       # look-backs, appliance makers, general-retail rows and trouble abroad do not count
+
+
+def count_start(session):
+    """When the current rules for WHICH stories count started (never before COLLECT_SINCE)."""
+    try:
+        from engine import attention as A
+        return max(COLLECT_SINCE, A.method_start_of(session, COUNT_RULES))
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ count rules start: {e}")
+        return COLLECT_SINCE
 
 
 def windows_clean(session, now):
     """(True, since) when the last 6 days were all collected the same way; else (False, since)."""
-    since = max(COLLECT_SINCE, index_start(session))
+    since = max(count_start(session), index_start(session))
     return now - 6 * DAY >= since, since
 
 
@@ -459,6 +484,20 @@ def _crowd(session, now):
 # the index rules changed on 15 Nov 2026 (one gate for real pressure, no fluff): the "normal" level is
 # built only from readings made with the current rules, so old and new are never compared
 METHOD_SINCE = 1794772800.0   # 2026-11-15 20:00 UTC (22:00 Kyiv)
+
+
+def normal_level(session, since_rules, now=None):
+    """17 Dec 2026: the normal level = the median reading of the last 7 days, counted only from readings made with the
+    current rules for which stories count (20+ readings, about 10 h). Until there are 20, from the last change in how
+    stories are collected (15 Dec) — never from the readings before it, which the off-topic pages kept far too low (4.4)
+    and which pulled the normal level down."""
+    now = now or time.time()
+    for since in (count_start(session), COLLECT_SINCE):
+        hist = [r.value for r in session.query(ReputationTick.value)
+                .filter(ReputationTick.ts >= max(now - 7 * DAY, since_rules, since)).all()]
+        if len(hist) >= 20:
+            return round(statistics.median(hist), 2)
+    return None
 
 
 def index_start(session):
@@ -626,9 +665,7 @@ def compute_reputation():
             since_rules = METHOD_SINCE
             print(f"⚠️ method start error: {e}")
         since_rules = max(since_rules, index_start(session))
-        hist = [r.value for r in session.query(ReputationTick).filter(ReputationTick.ts >= max(time.time() - 7 * DAY,
-                                                                                               since_rules)).all()]
-        normal = round(statistics.median(hist), 2) if len(hist) >= 20 else None
+        normal = normal_level(session, since_rules)
         o, parts = outlook(session, value)
         session.add(ReputationTick(ts=time.time(), value=value, safety=safety, social=social, normal=normal,
                                    outlook=o, label=label_for(o), parts=json.dumps(parts), top=json.dumps(top)))

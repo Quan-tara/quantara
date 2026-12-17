@@ -24,7 +24,8 @@ from db.database import Base
 
 JUDGE_V = 2                  # 12 Dec 2026: 2 = no brand hint (a word-matched "Post" made the AI call a cereal recall
                              # "the same story" as a senator's outbreak letter) — older verdicts are read again once
-FT_V = 2                     # the food-trouble check: 2 = delivery apps count, read on the listing headline
+FT_V = 3                     # the food-trouble check: 2 = delivery apps count, read on the listing headline; 3 = (17 Dec)
+                             # look-backs, appliance makers, general-retail rows and trouble abroad do not count
 MAX_ITEMS = 60
 CALLS_PER_RUN = 4            # only used while there is a backlog (the first hour after deploy)
 DAILY_CALLS = 500            # shared: listed stories, the top stories of each reading, the food-trouble check
@@ -343,9 +344,15 @@ angry about, closures, workers treated badly, a data breach or outage at the com
 about? Food and drink companies include makers, restaurants, grocers and food-delivery apps (DoorDash, Uber Eats, Instacart,
 Grubhub).
 
-NOT food & drink trouble: a car, a phone, an app or social network, a train or subway system, a kitchen appliance, a celebrity
-or crime story that only mentions a brand; good news (analysts raise targets, sales grow, a product people like); an odd
-story with nobody upset; a government or politics story with no food or drink company in it.
+NOT food & drink trouble: a car, a phone, an app or social network, a train or subway system, a celebrity or crime story that
+only mentions a brand; good news (analysts raise targets, sales grow, a product people like); an odd story with nobody upset;
+a government or politics story with no food or drink company in it; a sports or hockey "recall" of a player.
+Also NOT, even with a food name in it:
+- a company that makes kitchen appliances, blenders, cookware or containers (its recalls are not food trouble);
+- a look-back or round-up of past events ("the biggest recalls of 2026", "a year in review") — only NEW trouble counts;
+- trouble about a big store's general business that is not its food or drinks (tariffs on all goods, its pharmacy,
+  electronics, clothing) — a grocer's food, food prices, food safety, food workers and stores do count;
+- trouble that happens outside the US and does not reach US customers (a worker fired in Mexico, a recall only in the UK).
 
 {items}
 
@@ -385,7 +392,8 @@ def index_check(session, stories, ask=None, now=None, model_check=None):
     a food bank's appeal and a blender recall were counting on words alone). stories: dicts with sid, title, raw_titles,
     strongest first. → {sid: (ok, why, how, company)} with how = "ai" (read and kept; company = the company the AI read
     the story as being about), "model" (not read yet: the news classifier's reading by meaning) or "words" (neither
-    available: the word gate's verdict stands, so the index never drops on an outage); company None unless "ai"."""
+    available: the word gate's verdict stands, so the index never drops on an outage); company None unless "ai". Not read
+    by the AI → it counts only with a food or drink brand from our list in its words."""
     now = now or time.time()
     _tables(session)
     out, todo = {}, []
@@ -409,10 +417,18 @@ def index_check(session, stories, ask=None, now=None, model_check=None):
             session.commit()
     left = [(sid, s) for sid, s in todo if sid not in out]
     if left:
+        # 17 Dec 2026: not read by the AI yet (it was over its daily limit) — the backup reading alone let a hockey player
+        # "recalled by New Jersey" count. Without the AI's reading a story also needs a food or drink brand from our list
+        # in its words; one without waits for the AI.
         got = (model_check or _model_check)(session, [s.get("title") or "" for _, s in left])
-        for (sid, _s), ok in zip(left, got or [None] * len(left)):
-            out[sid] = (True, "", "words", None) if ok is None else \
-                (bool(ok), "" if ok else "not food & drink trouble (by meaning)", "model", None)
+        for (sid, s), ok in zip(left, got or [None] * len(left)):
+            how = "words" if ok is None else "model"
+            if ok is False:
+                out[sid] = (False, "not food & drink trouble (by meaning)", how, None)
+            elif not (s.get("company") or "").strip():
+                out[sid] = (False, "no food or drink brand named — waits for the AI's reading", how, None)
+            else:
+                out[sid] = (True, "", how, None)
     return out
 
 

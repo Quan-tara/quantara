@@ -20,8 +20,9 @@ from sqlalchemy import Column, Float, Integer, String, Text
 
 from db.database import Base
 
-V = 4                    # version of the prompt below: a higher one rewrites every narrative once (3 = quotes: US food only;
-                         # 4 = 17 Dec 2026: a headline people want to click — the freshest concrete detail plus a twist)
+V = 5                    # version of the prompt below: a higher one rewrites every narrative once (3 = quotes: US food only;
+                         # 4 = a click headline from the freshest detail — read like a news outlet, dropped;
+                         # 5 = 17 Dec 2026: the belief as gossip — passed on the way people tell it to each other)
                          # (2: the headline is the belief, never one brand — the brand goes in "what's new")
 REDO_H = 3               # a narrative's text is rewritten at most this often (when a newer story joined it)
 MAX_PER_RUN = 4
@@ -49,35 +50,33 @@ class NarrativeVoice(Base):
 
 
 _PROMPT = """You write what people see for a narrative on a site where regular Americans follow trouble at food brands.
-A narrative is a belief people retell that is BIGGER than any one company — it jumps from brand to brand. The stories
-below are its evidence. The headline decides whether anyone clicks: a busy parent, a teenager, a retiree must get it in
-two seconds AND want to know more.
+A narrative is a BELIEF people pass on to each other — bigger than any one company, it jumps from brand to brand. The
+stories below are only its evidence.
 
 The belief (neutral wording, used inside the site): "{claim}"
 Recent stories that carry it, newest first:
 {stories}
 
 Write:
-- "headline": at most 14 words, about a kind of company (stores, fast-food chains, snack makers...) — NO brand name.
-  Build it from the most striking CONCRETE detail in the stories — a number, a price, a product, a moment ("nearly $7 for
-  a chalupa", "metal flakes in bread", "1,000 jobs cut before Christmas") — and give it a twist people feel: a contrast
-  ("The tariffs got refunded. Your prices didn't come down."), what it means for you ("check your pantry"), or an open
-  question ("your go-to spot might be next"). Use "you" or "your" where it fits.
-  ONLY facts the stories state: never say more than they do. A claim, a lawsuit or a suspicion stays one ("may", "people
-  say", "sued for"); do not say a company hid, lied or knew unless a story says so.
-  Everyday words — no jargon (not "surveillance pricing", "shrinkflation", "dynamic pricing", "consumers", "narrative").
-  No exclamation marks, no ALL CAPS, no "you won't believe", no "shocking".
+- "headline": the BELIEF told as GOSSIP — the way one person passes it on to another over coffee or in a group chat.
+  At most 16 words. Gossip has a hearsay frame ("Apparently…", "Word is…", "Everyone's saying…", "Heard that…",
+  "Ever notice…?"), a "they" doing something to "us"/"you", and the feeling inside it. It is the BELIEF, not this week's
+  event: it must still be true to the narrative when next week's stories arrive. About a kind of company (stores, fast-food
+  chains, grocery chains, snack makers…), NO brand name, no numbers or dates from one story.
+  Never more than the belief says — the hearsay frame shows it is what people say, not a fact the site states.
+  NOT a news headline, NOT a report ("People believe that…", "Consumers say…"), NOT a slogan. Everyday words — no jargon
+  ("surveillance pricing", "shrinkflation", "dynamic pricing", "consumers", "narrative"). No exclamation marks, no ALL CAPS.
 - "new": one short sentence, at most 20 words: what happened in the newest story, naming its brand, in plain words.
   Only what the story says: if it is a suspicion or a claim, keep it one ("fans think...", "people say...").
 {quote_part}
-Flat headlines (too general — do NOT write like this):
-"Big stores pocket the cash they owe you"
-"Fast food chains are charging you more for worse food than ever"
-Good headlines (from other narratives):
-"The tariffs got refunded. Your prices didn't come down."
-"Nearly $7 for a chalupa, and people are done paying it"
-"Metal flakes in bread, lead in canned peaches: check your pantry"
-"1,000 jobs cut right before Christmas, while your grocery bill keeps climbing"
+Not like this — a news headline: "1,000 jobs cut right before Christmas, while your grocery bill keeps climbing"
+Not like this — a report: "Restaurants and stores are using secret software to hike your food prices"
+Like this (from other narratives):
+"Word is the tariff refunds went to the stores, not to us"
+"Apparently what you pay depends on what their app knows about you"
+"Ever notice we're always the last to hear what was in the food?"
+"Everyone's saying the chains cut staff and still raise prices"
+"Heard another favorite spot is closing, and only the chains can afford to stay"
 Answer JSON only: {{"headline": "...", "new": "..."{quote_json}}}"""
 
 _QUOTE = """- "quote": the number of the ONE post below that best says this belief in a real person's words - clear on its own,
@@ -150,6 +149,9 @@ def write(session, b, now, ask=None):
     except Exception:
         res = None
     head = _clean((res or {}).get("headline"), 140)
+    old = session.get(NarrativeVoice, b.id)
+    if head and old is not None and (old.v or 0) == V and old.headline:
+        head = old.headline           # the belief has not changed: its gossip line stays; only what's new moves
     if not head:
         try:
             from engine.narratives import _ask_state

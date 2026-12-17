@@ -280,12 +280,12 @@ def around_brand(session, brand_key, now=None, c=None):
 _PROMPT = """These narratives about US food and drink companies tend to appear together — the same brands, the same weeks:
 {lines}
 
-Name the wider worry they share in 3 to 8 everyday words that make people want to look: say what it does to YOU, concrete
-and felt ("You pay more, they cut more", "What's really in your food"), not a slogan about companies in general ("Corporate
-greed hurts everyday people", "Corporations exploit people for money" are too flat). No brand names, no jargon, no
+Name the wider belief they share in 3 to 9 words, told as GOSSIP — the way people pass it on to each other ("Word is
+they take more and give us less", "Everyone's saying it's all getting worse for us"). A "they" and an "us"/"you", the
+feeling inside it. Not a slogan ("Corporate greed hurts everyday people"), not a report. No brand names, no jargon, no
 exclamation marks, and never more than the narratives say.
 Answer JSON only: {{"name": "…"}}"""
-NAME_SINCE = 1797489000.0      # 17 Dec 2026 06:30 UTC: names written before (flat slogans) are written again
+NAME_SINCE = 1797516000.0      # 17 Dec 2026 14:00 UTC: names written before (slogans) are written again as gossip
 
 
 def name_groups(session, groups, now, ask=None):

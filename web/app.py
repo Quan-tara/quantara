@@ -106,6 +106,10 @@ async def startup_event():
             "ALTER TABLE loss_switch_costs ADD COLUMN IF NOT EXISTS v INTEGER",
             "ALTER TABLE impact_responses ADD COLUMN IF NOT EXISTS v INTEGER",
             "ALTER TABLE loss_hist_responses ADD COLUMN IF NOT EXISTS v INTEGER",
+            "ALTER TABLE narrative_voice ADD COLUMN IF NOT EXISTS belief_line VARCHAR(160)",
+            "ALTER TABLE narrative_voice ADD COLUMN IF NOT EXISTS case_line VARCHAR(160)",
+            "ALTER TABLE narrative_voice ADD COLUMN IF NOT EXISTS ask VARCHAR(140)",
+            "ALTER TABLE narrative_voice ALTER COLUMN headline TYPE VARCHAR(320)",
         ]
         for _sql in _migrations:
             try:

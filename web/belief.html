@@ -30,6 +30,7 @@ main { max-width: 980px; margin: 18px auto 0; display: grid; gap: 14px }
 .lbl { font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted) }
 h1 { font-size: 26px; line-height: 1.2; text-wrap: balance }
 .claim { font-size: 16px; line-height: 1.5; color: var(--text); max-width: 65ch }
+.ask { font-size: 15px; font-weight: 600; color: var(--accent) }
 .muted { color: var(--muted) } .mono { font-family: var(--mono) }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center }
 .chip { font-size: 12px; padding: 3px 8px; border-radius: 4px; background: var(--s3); color: var(--text) }
@@ -371,6 +372,7 @@ async function load() {
       <div class="row"><span class="lbl">Narrative · ${esc(n.family_label || "")}</span><span class="phase ${few ? "" : ep.phase || ""}">${phase}</span></div>
       <h1>${esc(n.headline || n.name)}</h1>
       ${n.new ? `<div class="claim"><b>What's new:</b> ${esc(n.new)}</div>` : ""}
+      ${n.ask ? `<div class="ask">💬 ${esc(n.ask)}</div>` : ""}
       ${n.quote && n.quote.text ? `<div class="quote">“${esc(n.quote.text)}”<span>— ${n.quote.url ? `<a href="${esc(n.quote.url)}" target="_blank" rel="noopener">@${esc(n.quote.handle || "someone")}</a>` : "@" + esc(n.quote.handle || "someone")} on Bluesky</span></div>` : ""}
       ${(n.places || 0) < 2 ? `<div class="muted" style="font-size:13px;border-left:3px solid var(--amber);padding-left:8px">So far this has shown up at one brand only. It becomes a narrative on the board when the same complaint hits a second one.</div>` : ""}
       <div class="muted" style="font-size:12px">The belief behind it: ${esc(n.claim)}${n.action ? ` · what it tells people to do: ${esc(n.action)}` : ""}</div>

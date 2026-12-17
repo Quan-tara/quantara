@@ -211,7 +211,7 @@ function renderOutlook() {
   };
   const names = { momentum: "Momentum", path: "Brands in the path", action: "Saying they'll act", crowd: "Crowd" };
   const day_ = t => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
-  const waitTxt = p => `waiting until ${day_(p.waiting_until)}: how we collect stories changed on ${day_(p.collection_changed)}, so the 3 days before and after would not compare like with like`;
+  const waitTxt = p => `waiting until ${day_(p.waiting_until)}: which stories we count changed on ${day_(p.collection_changed)}, so the 3 days before and after would not compare like with like`;
   const B = P._based_on;
   el.innerHTML = `<div class="row"><span class="verdict ${cls(d.label)}">${esc(d.label || "no outlook yet")}</span>
       <span class="mono sub">${d.outlook != null ? d.outlook.toFixed(0) + " / 100" : ""}${B ? ` · based on ${B.parts} of ${B.of} parts` : ""}</span></div>

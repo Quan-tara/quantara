@@ -1,0 +1,96 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Player — Quantara</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=DM+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #0f1320; --s1: #151d2e; --s2: #1c2538; --s3: #232f47; --border: #2a3a55;
+  --accent: #00c8f0; --green: #00e676; --red: #ff3d5a; --amber: #ffb300; --narr: #c4b5fd;
+  --text: #f8faff; --muted: #7a95b8; --dim: #4a6080;
+  --mono: 'Space Mono', ui-monospace, Menlo, monospace;
+  --sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+  color-scheme: dark;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0 }
+[hidden] { display: none !important }
+body { background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px;
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 40px; overflow-x: hidden }
+a { color: var(--accent) }
+header { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 50; display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; padding: 10px 0; background: rgba(15,19,32,.97); border-bottom: 1px solid var(--border) }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg) }
+.logo { font-family: var(--mono); font-weight: 700; letter-spacing: .12em; color: var(--text) }
+.nav { display: flex; gap: 6px; flex-wrap: wrap }
+.nav a { font-size: 12px; padding: 5px 10px; border: 1px solid var(--border); border-radius: 4px; text-decoration: none; color: var(--muted) }
+main { max-width: 760px; margin: 18px auto 0; display: grid; gap: 14px }
+.panel { background: var(--s1); border: 1px solid var(--border); border-radius: 8px; padding: 16px; display: grid; gap: 10px; min-width: 0 }
+.lbl { font-family: var(--mono); font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--muted) }
+h1 { font-size: 24px; line-height: 1.2; text-wrap: balance }
+.row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center }
+.muted { color: var(--muted) }
+.btn { font: 600 13px var(--sans); padding: 7px 14px; border-radius: 4px; border: 1px solid var(--border); background: var(--s3); color: var(--text); cursor: pointer }
+.btn.on { border-color: var(--accent); color: var(--accent) }
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px }
+.stat { background: var(--s2); border-radius: 6px; padding: 10px 12px; display: grid; gap: 2px }
+.stat b { font-family: var(--mono); font-size: 20px }
+.it { display: grid; gap: 3px; padding: 9px 11px; background: var(--s2); border-radius: 6px; min-width: 0 }
+.it .m { display: flex; gap: 10px; flex-wrap: wrap; font-size: 12px; color: var(--muted) }
+.it a { color: var(--text); text-decoration: none; font-weight: 600 } .it a:hover { color: var(--accent) }
+.it q { font-size: 13px; line-height: 1.45; overflow-wrap: anywhere }
+.empty { color: var(--muted); font-size: 13px }
+.msg { font-size: 12px; color: var(--red) }
+</style>
+<header>
+  <a class="logo" href="/" style="text-decoration:none">QUANTARA</a>
+  <nav class="nav"><a href="/stories">Stories</a><a href="/network">Network</a><a href="/me">Me</a></nav>
+</header>
+<main id="main"><div class="empty">Loading…</div></main>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const ago = ts => { const s = Date.now() / 1000 - ts; return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + "m ago" : s < 86400 ? Math.floor(s / 3600) + "h ago" : Math.floor(s / 86400) + "d ago"; };
+const ME = (() => { try { const id = localStorage.getItem("q_user_id"); return id ? { id } : null; } catch (e) { return null; } })();
+const UID = location.pathname.split("/").pop();
+const ICO = { SEEN: "👀", NOPE: "🤔", BET: "🎯", CALL: "📍", TALK: "💬" };
+
+async function load() {
+  let p;
+  try { const r = await fetch(`/api/players/${encodeURIComponent(UID)}` + (ME ? "?viewer=" + encodeURIComponent(ME.id) : "")); if (!r.ok) throw 0; p = await r.json(); }
+  catch (e) { $("#main").innerHTML = `<section class="panel"><div class="empty">Player not found.</div></section>`; return; }
+  document.title = `${p.name} — Quantara`;
+  const R = p.record;
+  $("#main").innerHTML = `
+    <section class="panel">
+      <span class="lbl">Player</span>
+      <div class="row" style="justify-content:space-between"><h1>${esc(p.name)}</h1>
+        ${ME && !p.me ? `<button class="btn ${p.i_follow ? "on" : ""}" onclick="follow(${!p.i_follow})">${p.i_follow ? "Following" : "Follow"}</button>` : ""}</div>
+      <div class="muted">${p.followers} follower${p.followers === 1 ? "" : "s"} · follows ${p.following}</div>
+      <span class="msg" id="fm"></span>
+      <div class="stats">
+        <div class="stat"><span class="lbl">Calling record</span><b>${R.total ? `${R.right} / ${R.total}` : "—"}</b><span class="muted" style="font-size:12px">${esc(R.line)}</span></div>
+        <div class="stat"><span class="lbl">Narrative bets</span><b>${R.bets ? `${R.bets_right} / ${R.bets}` : "—"}</b><span class="muted" style="font-size:12px">held to the result, right</span></div>
+        <div class="stat"><span class="lbl">"I've seen it" calls</span><b>${R.calls ? `${R.calls_right} / ${R.calls}` : "—"}</b><span class="muted" style="font-size:12px">${R.calls_open ? `${R.calls_open} still open` : "brand named before the news"}</span></div>
+      </div>
+    </section>
+    <section class="panel">
+      <span class="lbl">Latest on narratives · 60 days</span>
+      ${p.activity.length ? p.activity.map(x => `<div class="it">
+        <div class="m"><span>${ICO[x.kind] || "💬"} ${esc(x.what)}${x.place ? " · " + esc(x.place) : ""}</span>
+          ${x.status === "RIGHT" || x.right === true ? `<span style="color:var(--green)">✅ right</span>` : x.status === "MISSED" || x.right === false ? `<span>❌ not this time</span>` : ""}
+          <span>${ago(x.ts)}</span></div>
+        <a href="/n/${x.belief_id}">${esc(x.title || "a narrative")}</a>
+        ${x.body && x.kind !== "BET" ? `<q>${esc(x.body)}</q>` : ""}</div>`).join("") : `<div class="empty">Nothing yet.</div>`}
+    </section>`;
+}
+async function follow(on) {
+  const r = await fetch(`/api/players/${encodeURIComponent(UID)}/follow`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: ME.id, on }) }).catch(() => null);
+  if (!r || !r.ok) { const d = r ? await r.json().catch(() => ({})) : {}; $("#fm").textContent = d.detail || "Could not change"; return; }
+  load();
+}
+load();
+</script>

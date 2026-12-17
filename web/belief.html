@@ -31,6 +31,20 @@ main { max-width: 980px; margin: 18px auto 0; display: grid; gap: 14px }
 h1 { font-size: 26px; line-height: 1.2; text-wrap: balance }
 .claim { font-size: 16px; line-height: 1.5; color: var(--text); max-width: 65ch }
 .ask { font-size: 15px; font-weight: 600; color: var(--accent) }
+.tk { display: grid; gap: 4px; padding: 10px 12px; background: var(--s2); border-radius: 6px; min-width: 0 }
+.tk.reply { background: transparent; border-left: 2px solid var(--border); border-radius: 0; padding: 6px 0 2px 10px; margin-top: 4px }
+.tk.k-SEEN { border-left: 3px solid var(--amber) } .tk.k-NOPE { border-left: 3px solid var(--muted) }
+.tk .m { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; font-size: 12px; color: var(--muted) }
+.tk .m a { color: var(--text); text-decoration: none }
+.tk-kind { color: var(--text) }
+.tk-body { font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere }
+.tk-form { display: grid; gap: 8px }
+.tk-form textarea, .tk-form input { width: 100%; box-sizing: border-box; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 4px; padding: 8px; font: 14px var(--sans) }
+.tk-form textarea { min-height: 64px; resize: vertical }
+.chip { font: 600 12px var(--sans); padding: 5px 10px; border-radius: 99px; border: 1px solid var(--border); background: var(--s2); color: var(--muted); cursor: pointer }
+.chip.on { border-color: var(--accent); color: var(--text) }
+.lnk { background: none; border: none; color: var(--muted); font: 12px var(--sans); cursor: pointer; padding: 0 }
+.lnk.on, .lnk:hover { color: var(--accent) }
 .muted { color: var(--muted) } .mono { font-family: var(--mono) }
 .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center }
 .chip { font-size: 12px; padding: 3px 8px; border-radius: 4px; background: var(--s3); color: var(--text) }
@@ -85,6 +99,7 @@ const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": 
 const day = ts => new Date(ts * 1000).toLocaleDateString(undefined, { day: "2-digit", month: "short" });
 const pct = x => x == null ? "–" : Math.round(x * 100) + "%";
 const ME = (() => { try { const id = localStorage.getItem("q_user_id"); return id ? { id } : null; } catch (e) { return null; } })();
+const ago = ts => { const s = Date.now() / 1000 - ts; return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + "m ago" : s < 86400 ? Math.floor(s / 3600) + "h ago" : Math.floor(s / 86400) + "d ago"; };
 const left = s => { if (s <= 0) return "closed"; const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600); return d ? `${d}d ${h}h left` : `${h}h left`; };
 
 function resultHtml(b) {        // a closed bet in one line (cancelled ones are not listed)
@@ -126,6 +141,73 @@ async function bet(id, side, action) {
   const m2 = document.querySelector(`#b-${id} .msg`);
   if (m2) { m2.className = "msg ok"; m2.textContent = `Done at ${d.price} — balance ${Math.round(d.balance)}`; }
 }
+
+// ── 17 Dec 2026: gossip about the gossip — one conversation per narrative (engine/narrative_talk) ──
+let NARR = null, TALK = null, TALK_KIND = null;
+const TALK_ICO = { SEEN: "👀 has seen it", NOPE: "🤔 doesn't buy it" };
+async function loadTalk() {
+  const id = location.pathname.split("/").pop();
+  try { const r = await fetch(`/api/beliefs/${encodeURIComponent(id)}/talk` + (ME ? "?user_id=" + encodeURIComponent(ME.id) : "")); if (!r.ok) return; TALK = await r.json(); }
+  catch (e) { return; }
+  renderTalk();
+}
+function talkBusy() { const t = document.getElementById("tk-body"); return !!(t && t.value.trim()); }
+function setTalkKind(k) { const keep = (document.getElementById("tk-body") || {}).value || ""; TALK_KIND = TALK_KIND === k ? null : k; renderTalk(); const t = document.getElementById("tk-body"); if (t) { t.value = keep; t.focus(); } }
+function talkItem(c, reply) {
+  const body = c.body == null ? `<div class="muted" style="font-size:13px">${c.deleted ? "Comment removed." : "Hidden after several reports — waiting for review."}</div>` : `<div class="tk-body">${esc(c.body)}</div>`;
+  const acts = [];
+  if (c.kind && !c.deleted) acts.push(ME && !c.mine ? `<button class="lnk ${c.voted ? "on" : ""}" onclick="talkAct(${c.id},'useful')">👍 ${c.useful || ""}</button>` : `<span>👍 ${c.useful || 0}</span>`);
+  if (ME && !reply && !c.deleted && !TALK.blocked) acts.push(`<button class="lnk" onclick="replyTo(${c.id})">Reply</button>`);
+  if (ME && !c.mine && !c.deleted) acts.push(c.reported ? `<span>reported</span>` : `<button class="lnk" onclick="talkAct(${c.id},'report')">Report</button>`);
+  if (TALK.moderator) acts.push(c.deleted || c.held ? `<button class="lnk" onclick="talkAct(${c.id},'restore')">Restore</button>` : `<button class="lnk" onclick="talkAct(${c.id},'delete')">Delete</button>`);
+  return `<div class="tk ${reply ? "reply" : ""} ${c.kind ? "k-" + c.kind : ""}">
+    <div class="m"><a href="/p/${c.user_id}"><b>${esc(c.name)}</b></a>${c.kind ? `<span class="tk-kind">${TALK_ICO[c.kind]}${c.place ? " · " + esc(c.place) : ""}</span>` : ""}<span>${ago(c.ts)}</span>${acts.join("")}</div>
+    ${body}
+    ${!reply ? (c.replies || []).map(r => talkItem(r, true)).join("") : ""}
+    ${!reply && REPLY_ID === c.id ? `<div class="tk-form"><textarea id="tk-r${c.id}" maxlength="${TALK.rules.max_len}" placeholder="Write a reply…"></textarea>
+      <div class="row"><button class="btn" onclick="postTalk(${c.id})">Reply</button><button class="btn" onclick="REPLY_ID=null;renderTalk()">Cancel</button><span class="msg err" id="tk-m${c.id}"></span></div></div>` : ""}
+  </div>`;
+}
+let REPLY_ID = null;
+function replyTo(id) { REPLY_ID = id; renderTalk(); const t = document.getElementById("tk-r" + id); if (t) t.focus(); }
+function renderTalk() {
+  const el = document.getElementById("talk"); if (!el || !TALK) return;
+  const ask = (NARR && NARR.ask) || "Have you seen this yourself?";
+  const cr = TALK.crowd || {};
+  const ph = TALK_KIND === "SEEN" ? "What did you see? Keep it to what you saw yourself." : TALK_KIND === "NOPE" ? "Why don't you buy it?" : "Say what you think…";
+  el.innerHTML = `<div class="row" style="justify-content:space-between"><span class="lbl">The talk</span><span class="muted" style="font-size:12px">${TALK.count} comment${TALK.count === 1 ? "" : "s"} · never moves the index or a bet</span></div>
+    <div class="ask">💬 ${esc(ask)}</div>
+    ${cr.line ? `<div style="font-size:14px">🗣 ${esc(cr.line)}</div>` : ""}
+    ${!ME ? `<div class="muted" style="font-size:13px">Log in on <a href="/stories">the board</a> to join in.</div>`
+      : TALK.blocked ? `<div class="muted" style="font-size:13px">You can't comment right now.</div>`
+      : `<div class="tk-form">
+        <div class="row"><button class="chip ${!TALK_KIND ? "on" : ""}" onclick="setTalkKind(null)">💬 Comment</button>
+          <button class="chip ${TALK_KIND === "SEEN" ? "on" : ""}" onclick="setTalkKind('SEEN')">👀 I've seen this</button>
+          <button class="chip ${TALK_KIND === "NOPE" ? "on" : ""}" onclick="setTalkKind('NOPE')">🤔 I don't buy it</button></div>
+        ${TALK_KIND === "SEEN" ? `<input id="tk-place" maxlength="80" placeholder="Where? A brand or a place (optional), e.g. the Kroger on Main St">
+          <div class="muted" style="font-size:12px">Name a brand the news hasn't tied to this yet: if it does within 14 days, it's a right call on your record.</div>` : ""}
+        <textarea id="tk-body" maxlength="${TALK.rules.max_len}" placeholder="${esc(ph)}"></textarea>
+        <div class="row"><button class="btn" onclick="postTalk(null)">Post</button><span class="msg err" id="tk-m"></span></div>
+        <div class="muted" style="font-size:11px">Talk about companies and what you saw, not private people. No campaigns or brigading.</div></div>`}
+    ${TALK.comments.length ? `<div class="list">${TALK.comments.map(c => talkItem(c, false)).join("")}</div>` : `<div class="empty">Nobody has said anything yet. Be the first.</div>`}`;
+}
+async function postTalk(parent) {
+  const id = location.pathname.split("/").pop();
+  const ta = document.getElementById(parent ? "tk-r" + parent : "tk-body"), m = document.getElementById(parent ? "tk-m" + parent : "tk-m");
+  const r = await fetch(`/api/beliefs/${encodeURIComponent(id)}/talk`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: ME.id, body: ta.value, kind: parent ? null : TALK_KIND, parent_id: parent,
+      place: !parent && TALK_KIND === "SEEN" ? ((document.getElementById("tk-place") || {}).value || null) : null }) }).catch(() => null);
+  const d = r ? await r.json().catch(() => ({})) : {};
+  if (!r || !r.ok) { m.textContent = d.detail || "Could not post"; return; }
+  ta.value = ""; REPLY_ID = null; if (!parent) TALK_KIND = null;
+  await loadTalk();
+}
+async function talkAct(cid, action) {
+  await fetch(`/api/stories/comments/${cid}/action`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ user_id: ME.id, action }) }).catch(() => null);
+  await loadTalk();
+}
+setInterval(() => { if (!document.hidden && TALK && !talkBusy() && REPLY_ID == null) loadTalk(); }, 45 * 1000);
 
 async function loadBets() {
   const id = location.pathname.split("/").pop(), box = $("#bets");
@@ -381,6 +463,8 @@ async function load() {
       ${historyHtml(n.history)}
     </section>
 
+    <section class="panel" id="talk"><div class="empty">Loading the talk…</div></section>
+
     <section class="panel">
       <span class="lbl">The bet</span>
       <div id="bets"><div class="empty">Loading…</div></div>
@@ -389,7 +473,7 @@ async function load() {
     <section class="panel">
       <span class="lbl">Its stories · live and finished</span>
       <div class="list">${[...n.carriers].sort((a, b) => (b.status === "LISTED") - (a.status === "LISTED") || b.ts - a.ts).map(c => `<div class="li"><a href="/story/${encodeURIComponent(c.sid)}">${esc(c.title)}</a>
-        <div class="m">${c.brand ? `<span>${esc(c.brand)}</span>` : ""}<span>${day(c.ts)}</span>${c.status === "LISTED" ? `<span style="color:var(--amber);font-weight:700">on the board now</span>`
+        <div class="m">${c.brand ? `<span>${esc(c.brand)}</span>` : ""}<span>${day(c.ts)}</span>${c.status === "LISTED" ? `<span style="color:var(--amber);font-weight:700">new</span>`
           : c.outcome ? `<span>on the board, ended: <b style="color:var(--text)">${esc(c.outcome)}</b></span>` : ""}</div></div>`).join("")}</div>
     </section>
 
@@ -453,6 +537,8 @@ async function load() {
       <span class="lbl">What it costs brands · for companies</span>
       <div id="impact"><div class="empty">Loading…</div></div>
     </section>`;
+  NARR = n;
+  loadTalk();
   loadBets();
   loadImpact(id);
   if (RC && RC.total.length > 2) reachPlayer(RC);

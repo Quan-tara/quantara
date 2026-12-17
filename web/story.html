@@ -77,6 +77,10 @@ main { max-width: 1240px; margin: 0 auto; padding-top: 18px; display: grid; gap:
 .narr-name:hover { color: var(--accent) }
 .narr-claim { font-size: 12.5px; color: var(--muted); line-height: 1.45 }
 .narr-new { font-size: 13px; color: var(--text); line-height: 1.45 }
+.narr-crowd span { color: var(--text) }
+.feed-it { display: grid; gap: 3px; padding-bottom: 8px; border-bottom: 1px solid var(--border) }
+.feed-it > a { color: var(--text); text-decoration: none; font-weight: 600; line-height: 1.35 } .feed-it > a:hover { color: var(--accent) }
+.feed-it .card-meta a { color: var(--accent); text-decoration: none }
 .narr-ask { font-size: 13.5px; color: var(--accent); line-height: 1.45; text-decoration: none; font-weight: 600 }
 .narr-ask:hover { text-decoration: underline }
 .narr-quote { font-size: 13px; font-style: italic; color: var(--text); border-left: 3px solid #c4b5fd; padding: 2px 0 2px 10px; line-height: 1.45 }
@@ -711,7 +715,6 @@ function quoteHtml(q) {
 function narrCard(n, bySid, now) {
   // 6 Dec 2026: people see the narrative the way they would say it (engine/narrative_voice); the neutral
   // sentence that groups the stories stays behind it (shown small on the narrative's page)
-  const bets = (n.listed_sids || []).map(sid => bySid[sid]).filter(Boolean);
   return `<div class="card narr">
     <div class="card-top"><span class="pill" style="background:#c4b5fd;color:var(--bg)">${esc((n.family_label || "narrative").toUpperCase())}</span><span class="tag">${esc(plainPhase(n))}</span>${n.one_brand ? `<span class="tag">one brand so far</span>` : ""}</div>
     <a class="narr-name" href="/n/${n.id}">${esc(n.headline || n.name)}</a>
@@ -719,14 +722,11 @@ function narrCard(n, bySid, now) {
       : n.new ? `<div class="narr-new"><b>What's new:</b> ${esc(n.new)}</div>` : `<div class="narr-claim">${esc(n.claim)}</div>`}
     ${quoteHtml(n.quote)}
     ${n.wave && n.wave.others ? `<div class="card-meta"><span>🌊 Part of a wider wave: <b>${esc(n.wave.name)}</b> · with ${n.wave.others} other narrative${n.wave.others === 1 ? "" : "s"}${n.wave.trend === "growing" ? " · growing" : ""}</span></div>` : ""}
-    ${n.crowd ? `<div class="card-meta"><span>🎲 ${esc(n.crowd)}</span></div>` : ""}
+    ${n.talk && n.talk.line ? `<div class="card-meta narr-crowd"><span>🗣 ${esc(n.talk.line)}</span></div>` : ""}
     ${(n.bets || []).length ? `<div style="display:grid;gap:6px">${n.bets.map(b => `<a class="nbet" href="/n/${n.id}">
         <span>🎯</span><span class="t" title="${esc(b.question)}">${esc(b.short || b.question)}</span>
-        <span class="mono"><b style="color:var(--green)">${Math.round(b.price)}%</b> yes · ${dur(b.closes_at - now)}</span></a>`).join("")}</div>` : ""}
-    ${bets.length ? `<div style="display:grid;gap:6px">${bets.map(s => `<a class="nbet" href="/story/${encodeURIComponent(s.sid)}">
-        <span>${s.bet && s.bet.kind === "cave" ? "🏳️" : "🔥"}</span><span class="t"><b>${s.bet && s.bet.kind === "cave" ? `Will ${esc(s.bet.company || s.company || "they")} back down?` : "Will it tip?"}</b> ${esc(s.short_title || s.title)}</span>
-        <span class="mono"><b style="color:var(--red)">${Math.round(s.price)}%</b> yes · ${dur(s.closes_at - now)}</span></a>`).join("")}</div>`
-      : (n.bets || []).length ? "" : `<div class="card-meta"><span>${esc(n.no_bets || "No open bet right now")}</span></div>`}
+        <span class="mono"><b style="color:var(--green)">${Math.round(b.price)}%</b> yes · ${dur(b.closes_at - now)}</span></a>`).join("")}</div>`
+      : `<div class="card-meta"><span>${esc(n.no_bets || "No open bet right now")}</span></div>`}
     <div class="card-meta"><span>${n.stories} stor${n.stories === 1 ? "y" : "ies"} in 14 days${n.brand_count ? ` · ${n.brands.slice(0, 4).map(esc).join(", ")}${n.brand_count > 4 ? ` +${n.brand_count - 4} more` : ""}` : ""}</span>
       <a href="/n/${n.id}">See the whole story ›</a></div>
   </div>`;
@@ -823,16 +823,17 @@ async function board() {
   $("#main").innerHTML = `
     <section class="panel">
       <div class="howline">
-        <span><b>How to play:</b> every bet is about a fresh story of trouble for a food brand, and the belief people take from it (the narrative). <b>🔥 Will the story tip?</b> <b>🎯 Will the same complaint hit another brand within 3 days?</b> <b>🏳️ Will the brand back down?</b> Or <b>🔍 spot it first</b>, before the news. Bet YES if you think it blows up, NO if it blows over. <a href="/network" style="white-space:nowrap">🌐 See which narratives travel together ›</a></span>
+        <span><b>How to play:</b> every card is a belief people pass on about food brands (a narrative), with the case behind it. <b>💬 Talk about it</b> — say if you've seen it yourself, and where, or that you don't buy it. <b>🎯 Bet</b> on whether the same complaint hits more brands within 3 days. Your calls build your record; follow the people who call it right. <a href="/network" style="white-space:nowrap">🌐 See which narratives travel together ›</a></span>
         <button class="btn ghost" onclick="HOW_OPEN=!HOW_OPEN;$('#how-more').hidden=!HOW_OPEN;this.textContent=HOW_OPEN?'HIDE':'HOW IT WORKS'">HOW IT WORKS</button>
       </div>
       <div class="rules" id="how-more" hidden>
         <span>Stories are picked from US food news, Reddit and Bluesky when people are really talking about them and something is at stake: prices, safety, trust or a boycott. Each one is shown under the narrative it carries — the belief people retell ("Companies charge you more when you have no choice"), which spreads from brand to brand.</span>
-        <span><b>🎯 The narrative bet:</b> every narrative has one question — will the same complaint hit another brand within 3 days? Settled from news stories, each confirmed by a second AI model.</span>
-        <span><b>Will it tip?</b> A story tips within 5 days in one of two ways: it reaches its target number of news outlets <b>and</b> people talk about it beyond the news (Bluesky, YouTube), <b>or</b> the talk about it on Bluesky at least doubles (25+ posts a day; for stories that started on Bluesky, 20+ complaining posts in 3 hours). It's checked every few hours and settled automatically. The winner gets 100 credits per unit; prices are the chance in %. <b>⚡ Early calls</b> in a story's first 12 hours pay <b>120</b>.</span>
+        <span><b>🎯 The narrative bet:</b> every narrative has one question — will the same complaint hit more brands within 3 days? Settled from news stories, each confirmed by a second AI model. A right call wins 100 credits per unit.</span>
+        <span><b>👀 I've seen this:</b> name the brand where you saw it. If the news then ties that brand to the narrative within 14 days, it counts as a right call on your record — before anyone reported it.</span>
+        <span hidden><b>Will it tip?</b> A story tips within 5 days in one of two ways: it reaches its target number of news outlets <b>and</b> people talk about it beyond the news (Bluesky, YouTube), <b>or</b> the talk about it on Bluesky at least doubles (25+ posts a day; for stories that started on Bluesky, 20+ complaining posts in 3 hours). It's checked every few hours and settled automatically. The winner gets 100 credits per unit; prices are the chance in %. <b>⚡ Early calls</b> in a story's first 12 hours pay <b>120</b>.</span>
         <span><b>The Food Reputation Index</b> is one number for how much trouble the US food industry is in right now: half food-safety news (recalls, outbreaks), half the biggest stories here. Companies watch it and insure against it; your bets help it warn them early.</span>
         <span><b>🔍 Spot it:</b> think trouble is brewing at a brand (anger online, a price change, a staff dispute) that the news hasn't picked up yet? Spot it, with a reason. If a real story about that brand appears within 14 days, you win <b>100 credits + 20 for every day you were early</b> (+50 if you were first). If nothing happens, you lose nothing. Up to 3 open spots at a time.</span>
-        <span><b>Evidence:</b> back your call in the discussion with a reason and a source. Others mark it useful or post a counter-argument. When the story ends, evidence on the right side gets <b>✅ called it</b>, and the most useful one earns <b>+50 credits</b>.</span>
+        <span hidden><b>Evidence:</b> back your call in the discussion with a reason and a source. Others mark it useful or post a counter-argument. When the story ends, evidence on the right side gets <b>✅ called it</b>, and the most useful one earns <b>+50 credits</b>.</span>
         <span>Everyone starts with <b>10,000</b> virtual credits. Your results are under <a href="/me">Me</a>.</span>
       </div>
     </section>
@@ -842,27 +843,31 @@ async function board() {
     <div id="cands" hidden style="text-align:right;font-size:12px"></div>
     <section class="panel">
       <div class="ph"><span class="lbl">Narratives now</span><span class="tag">${NB.narratives.length}</span></div>
-      <div class="kind-h"><span>The beliefs people retell about food brands right now. One narrative, many stories and brands; the bets on its stories sit under it, and its finished stories are on its page.</span></div>
+      <div class="kind-h"><span>The beliefs people pass on about food brands right now. One narrative, many stories and brands — its stories are the evidence, on its page.</span></div>
       ${NB.narratives.length ? `<div class="cards">${NB.narratives.map(n => narrCard(n, bySid, d.now)).join("")}</div>`
         : `<div class="empty">No narrative is active right now.</div>`}
       ${(NB.more_list || []).length ? `<div class="card-meta" style="margin-top:10px;flex-wrap:wrap;gap:6px 14px"><span><b>${NB.more_list.length} more, quieter:</b></span>${NB.more_list.map(m =>
         `<a href="/n/${m.id}">${esc(m.name)}</a>`).join("")}</div>` : ""}
     </section>
-    ${(() => {
-      // 13 Dec 2026: stories live inside their narrative. A story just listed waits here until it is read; one that carries
-      // no narrative is not on the board (moderators see it on the checks page)
-      const w = (NB.waiting_sids || []).map(sid => bySid[sid]).filter(Boolean);
-      return w.length ? `<section class="panel">
-      <div class="ph"><span class="lbl">Just in · narrative being read</span><span class="tag">${w.length}</span></div>
-      <div class="kind-h"><span>New stories on the board. In a few minutes each moves under the narrative it carries.</span></div>
-      <div style="display:grid;gap:6px">${w.map(s => `<a class="nbet" href="/story/${encodeURIComponent(s.sid)}">
-        <span>${s.bet && s.bet.kind === "cave" ? "🏳️" : "🔥"}</span><span class="t"><b>${s.bet && s.bet.kind === "cave" ? `Will ${esc(s.bet.company || s.company || "they")} back down?` : "Will it tip?"}</b> ${esc(s.short_title || s.title)}</span>
-        <span class="mono"><b style="color:var(--red)">${Math.round(s.price)}%</b> yes · ${dur(s.closes_at - d.now)}</span></a>`).join("")}</div></section>` : "";
-    })()}
+    <section class="panel" id="feed" hidden></section>
     ${pastNarratives(NB.past || [])}`;
   candidates();
   friStrip();
   reportedPosts();
+  followFeed();
+}
+async function followFeed() {      // 17 Dec 2026: the latest calls of the people you follow
+  const el = $("#feed"); if (!el || !ME) return;
+  let d; try { d = await (await fetch("/api/feed?user_id=" + encodeURIComponent(ME.id))).json(); } catch (e) { return; }
+  if (!d || !d.following) return;
+  const ico = { SEEN: "👀", NOPE: "🤔", BET: "🎯", CALL: "📍", TALK: "💬" };
+  el.hidden = false;
+  el.innerHTML = `<div class="ph"><span class="lbl">People you follow</span><span class="tag">${d.following}</span></div>
+    ${d.items.length ? `<div style="display:grid;gap:8px">${d.items.map(x => `<div class="feed-it">
+      <div class="card-meta"><span><a href="/p/${x.user_id}"><b>${esc(x.name)}</b></a> ${esc(x.what)}${x.place ? " · " + esc(x.place) : ""} ${x.status === "RIGHT" ? "✅" : x.status === "MISSED" ? "·  missed" : ""}${x.right === true ? " ✅" : x.right === false ? " ❌" : ""}</span><span>${ago(x.ts)} · ${esc(x.record)}</span></div>
+      <a href="/n/${x.belief_id}">${ico[x.kind] || "💬"} ${esc(x.title || "a narrative")}</a>
+      ${x.body && x.kind !== "BET" ? `<div class="narr-new">“${esc(x.body)}”</div>` : ""}</div>`).join("")}</div>`
+      : `<div class="empty">Nothing new from them in the last 14 days.</div>`}`;
 }
 let CANDS_OPEN = false;
 async function orphanStories() {                // checks: board stories (live or closed in 14 days) that carry no narrative
@@ -1288,6 +1293,8 @@ async function loadBelief(sid) {
   let r; try { const x = await fetch(`/api/beliefs/story/${encodeURIComponent(sid)}`); if (!x.ok) return; r = await x.json(); } catch (e) { return; }
   const n = r && r.narrative;
   if (!n) return;
+  NARR_OF = n;                                  // the links to bet and talk on the narrative
+  try { if (MK) renderMarket(); if (DC) renderComments(); } catch (e) { }
   const others = n.carriers.filter(c => c.sid !== sid).slice(0, 5);
   const tr = { growing: "▲ growing", new: "new this week", fading: "fading", steady: "steady" }[n.trend] || "";
   const mx = Math.max(1, ...n.per_day_14d);
@@ -1587,6 +1594,8 @@ function cmHtml(c, isReply) {
   </div>`;
 }
 let STORY = null, DL_OPEN = false;
+const STORY_BETS_OFF = true;   // 17 Dec 2026: one bet and one conversation per narrative; stories are its evidence
+let NARR_OF = null;            // the narrative this story carries (for the links on its page)
 async function renderBehaviour() {
   if (!DC || !DC.moderator || !STORY || document.getElementById("bh")) return;
   let d; try { d = await (await fetch("/api/behaviour/" + encodeURIComponent(STORY.sid))).json(); } catch (e) { return; }
@@ -1666,7 +1675,8 @@ function renderComments() {
     ${caseBox()}
     <div class="house"><b>House rules:</b> discuss companies, brands and public roles, not private people. Back claims with sources; don't state accusations as facts.
       <b>No brigading:</b> don't run campaigns, post on social media to move a story, or contact the brand. Breaking this means a ban and losing your winnings.</div>
-    ${!ME ? loginHtml("Log in to join the discussion.") : DC.blocked ? `<div class="note">You can't comment right now.</div>` : composer(null)}
+    ${STORY_BETS_OFF && STORY && STORY.status !== "SPOTTED" ? `<div class="note">The talk is on the narrative now${NARR_OF ? ` — <a href="/n/${NARR_OF.id}">join it there ›</a>` : "."} Earlier comments on this story stay here.</div>`
+      : !ME ? loginHtml("Log in to join the discussion.") : DC.blocked ? `<div class="note">You can't comment right now.</div>` : composer(null)}
     ${DC.comments.length ? DC.comments.map(c => cmHtml(c, false)).join("") : `<div class="empty">No comments yet. Is this story the real thing — or overblown?</div>`}`;
 }
 async function postComment(parent) {
@@ -1871,7 +1881,8 @@ function renderMarket() {
           <span class="tp-pays">${L && isTip() ? `Wins if it <b>fades</b> without tipping. Pays 100 per unit.` : L && isCave() ? `Wins if the brand <b>holds firm</b> all week. Pays 100 per unit.` : L && isOutlets() ? `Wins if it stays <b>below ${L.target}</b> outlets. Pays 100 per unit.` : L ? `Wins if the story ends <b>at or below ${L.line.toFixed(1)}</b> — it fizzles out. Pays 100 per unit.` : "Pays 100 − final score. Wins if the story ends smaller."}</span></div>
       </div>
       <div class="tp-cost">${L && isTip() ? `Most stories fade, so YES usually starts low. Price = the chance it tips, in % and credits per unit · ${leanTxt}.` : L && isCave() ? `Most storms pass without the brand backing down, so YES starts around 25%. Price = the chance, in % and credits per unit · ${leanTxt}.` : L && isOutlets() ? `Outlets = different news sites covering the story; they only go up. Price = the chance it gets there, in % and credits per unit · ${leanTxt}.` : L ? `The line is where the story should end if it fades normally (score now ${MK.score.toFixed(1)}, expected at close ${L.expected.toFixed(1)}). Price = the chance, in % and credits per unit · ${leanTxt}.` : `Price = score now ${MK.score.toFixed(1)} · ${leanTxt}.`} Each unit traded moves the price ${MK.impact} points.</div>
-      ${!ME ? "" : MK.open ? `<div class="tp-row">
+      ${!ME ? "" : MK.open && STORY_BETS_OFF ? `<div class="note" style="padding:0">Bets are on the narrative now — this story is part of its evidence. ${NARR_OF ? `<a href="/n/${NARR_OF.id}">Bet and talk on its narrative ›</a>` : ""}${held ? " You can still sell what you hold." : ""}</div>`
+        : MK.open ? `<div class="tp-row">
           <label class="lbl" for="tp-u">Units</label>
           <input id="tp-u" type="number" min="1" max="${MK.max_units}" value="${units}" oninput="UNITS=+this.value;renderCosts()">
           <button class="btn grow" id="b-g" ${canG ? "" : "disabled"} onclick="doTrade('GROW','OPEN')">${sideName("GROW", true)}</button>

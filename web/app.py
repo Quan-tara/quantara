@@ -106,6 +106,7 @@ async def startup_event():
             "ALTER TABLE loss_switch_costs ADD COLUMN IF NOT EXISTS v INTEGER",
             "ALTER TABLE impact_responses ADD COLUMN IF NOT EXISTS v INTEGER",
             "ALTER TABLE loss_hist_responses ADD COLUMN IF NOT EXISTS v INTEGER",
+            "ALTER TABLE story_comments ADD COLUMN IF NOT EXISTS place VARCHAR(80)",
             "ALTER TABLE narrative_voice ADD COLUMN IF NOT EXISTS belief_line VARCHAR(160)",
             "ALTER TABLE narrative_voice ADD COLUMN IF NOT EXISTS case_line VARCHAR(160)",
             "ALTER TABLE narrative_voice ADD COLUMN IF NOT EXISTS ask VARCHAR(140)",
@@ -1665,10 +1666,17 @@ def api_board_narratives():
             session.rollback()
             bets = {}
         from engine.narrative_bets import why_none
+        from engine.narrative_talk import crowd
         for n in out["narratives"]:
             n["bets"] = bets.get(n["id"], [])
             if not n["bets"]:
                 n["no_bets"] = why_none(session, n["stories"])
+            try:                                     # 17 Dec 2026: what the players believe, in one line
+                n["talk"] = crowd(session, n["id"])
+            except Exception as e:
+                session.rollback()
+                n["talk"] = None
+                print(f"⚠️ crowd line: {e}")
         try:                                         # 12 Dec 2026: narratives that left the board, their lives kept
             from engine.narrative_archive import past
             out["past"] = past(session)
@@ -1777,6 +1785,99 @@ def api_narrative_bet_void(bet_id: str, user_id: str, reason: str = None):
 @app.get("/n/{bid:int}")
 def page_belief(bid: int):
     return FileResponse(os.path.join(os.path.dirname(__file__), "belief.html"))
+
+
+# =========================================================
+# GOSSIP ABOUT THE GOSSIP (engine/narrative_talk.py, 17 Dec 2026) — the players' side of a narrative
+# =========================================================
+class NarrativeTalkRequest(BaseModel):
+    user_id: str
+    body: str
+    kind: Optional[str] = None       # SEEN | NOPE | none (a comment)
+    place: Optional[str] = None      # with SEEN: where (a brand or a place)
+    parent_id: Optional[int] = None
+
+
+class FollowRequest(BaseModel):
+    user_id: str
+    on: bool = True
+
+
+@app.get("/api/beliefs/{bid:int}/talk")
+def api_belief_talk(bid: int, user_id: str = None):
+    from engine.story_comments import thread
+    from engine.narrative_talk import sid_of, crowd
+    from engine.beliefs import _resolve
+    uid = parse_user_id(user_id) if user_id else None
+    session = SessionLocal()
+    try:
+        b = _resolve(session, bid)
+        if not b:
+            raise HTTPException(status_code=404, detail="Narrative not found")
+        out = thread(sid_of(b.id), uid, get_display_name)
+        out["crowd"] = crowd(session, b.id)
+        return out
+    finally:
+        session.close()
+
+
+@app.post("/api/beliefs/{bid:int}/talk")
+def api_belief_talk_post(bid: int, req: NarrativeTalkRequest):
+    from engine.story_comments import post, CommentError
+    from engine.narrative_talk import sid_of
+    from engine.beliefs import _resolve
+    session = SessionLocal()
+    try:
+        b = _resolve(session, bid)
+        if not b:
+            raise HTTPException(status_code=404, detail="Narrative not found")
+        bid = b.id
+    finally:
+        session.close()
+    try:
+        cid = post(parse_user_id(req.user_id), sid_of(bid), req.body, None, req.parent_id, req.kind, None, req.place)
+        return {"status": "ok", "id": cid}
+    except CommentError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/players/{uid:int}")
+def api_player(uid: int, viewer: str = None):
+    from engine.narrative_talk import player
+    session = SessionLocal()
+    try:
+        return player(session, uid, parse_user_id(viewer) if viewer else None, get_display_name)
+    finally:
+        session.close()
+
+
+@app.post("/api/players/{uid:int}/follow")
+def api_player_follow(uid: int, req: FollowRequest):
+    from engine.narrative_talk import follow
+    session = SessionLocal()
+    try:
+        follow(session, parse_user_id(req.user_id), uid, req.on)
+        return {"status": "ok", "following": req.on}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    finally:
+        session.close()
+
+
+@app.get("/api/feed")
+def api_feed(user_id: str):
+    """The latest calls of the players you follow (the board's panel)."""
+    from engine.narrative_talk import feed
+    session = SessionLocal()
+    try:
+        return feed(session, parse_user_id(user_id), name_of=get_display_name)
+    finally:
+        session.close()
+
+
+@app.get("/p/{uid:int}")
+def page_player(uid: int):
+    return FileResponse(os.path.join(os.path.dirname(__file__), "player.html"))
 
 
 @app.get("/api/beliefs/constellation")

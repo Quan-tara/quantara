@@ -227,6 +227,7 @@ class StoryComment(Base):
     called    = Column(String(4), nullable=True)        # WIN | LOSE, set when the story settles
     lead_s    = Column(Float, nullable=True)            # how long before the result it was posted
     bonus     = Column(Float, nullable=True)            # credits for the most useful winning evidence
+    place     = Column(String(80), nullable=True)       # narrative threads: where "I've seen this" (a brand or a place)
 
 
 class StoryCommentVote(Base):

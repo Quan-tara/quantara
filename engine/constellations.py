@@ -210,7 +210,14 @@ def _current(session, now):
     _tables(session)
     events, names, vecs, join, merge = _live_inputs(session, now)
     g = build(events, vecs, join, merge, now)
-    known = {r.key: r.name for r in session.query(ConstellationName).all()}
+    known = {r.key: r.name for r in session.query(ConstellationName).all() if (r.ts or 0) >= NAME_SINCE}
+    try:                                   # 17 Dec 2026: people see a narrative by its headline, here too
+        from engine.narrative_voice import for_ids
+        heads = {i: v["headline"] for i, v in for_ids(session, list(names)).items() if v.get("headline")}
+        names = {i: heads.get(i) or n for i, n in names.items()}
+    except Exception as e:
+        session.rollback()
+        print(f"⚠️ constellation headlines: {e}")
     out, of = [], {}
     for members in g["groups"]:
         k = gkey(members)
@@ -273,8 +280,12 @@ def around_brand(session, brand_key, now=None, c=None):
 _PROMPT = """These narratives about US food and drink companies tend to appear together — the same brands, the same weeks:
 {lines}
 
-In 3 to 7 plain words that anyone understands, what wider worry do they share? No brand names, no jargon.
+Name the wider worry they share in 3 to 8 everyday words that make people want to look: say what it does to YOU, concrete
+and felt ("You pay more, they cut more", "What's really in your food"), not a slogan about companies in general ("Corporate
+greed hurts everyday people", "Corporations exploit people for money" are too flat). No brand names, no jargon, no
+exclamation marks, and never more than the narratives say.
 Answer JSON only: {{"name": "…"}}"""
+NAME_SINCE = 1797489000.0      # 17 Dec 2026 06:30 UTC: names written before (flat slogans) are written again
 
 
 def name_groups(session, groups, now, ask=None):

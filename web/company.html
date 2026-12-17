@@ -210,13 +210,16 @@ function renderOutlook() {
     crowd: p => !p.players ? `left out until players trade the ${p.bets || 0} narrative bets` : `${p.players} players · they lean ${sgn(p.lean)} points from our own chances`,
   };
   const names = { momentum: "Momentum", path: "Brands in the path", action: "Saying they'll act", crowd: "Crowd" };
+  const day_ = t => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  const waitTxt = p => `waiting until ${day_(p.waiting_until)}: how we collect stories changed on ${day_(p.collection_changed)}, so the 3 days before and after would not compare like with like`;
   const B = P._based_on;
   el.innerHTML = `<div class="row"><span class="verdict ${cls(d.label)}">${esc(d.label || "no outlook yet")}</span>
       <span class="mono sub">${d.outlook != null ? d.outlook.toFixed(0) + " / 100" : ""}${B ? ` · based on ${B.parts} of ${B.of} parts` : ""}</span></div>
     ${Object.keys(names).map(k => { const p = P[k] || {}; const s = p.score;
+      const why = p.waiting_until ? waitTxt(p) : P[k] ? (info[k] || (() => ""))(p) : "comes with the next reading";
       return `<div class="part"><span class="lbl">${names[k]} ${Math.round((p.weight || 0) * 100)}%</span>
         <div class="bar"><i style="width:${s ?? 0}%;background:${s == null ? "var(--dim)" : s > 60 ? "var(--red)" : s >= 35 ? "var(--amber)" : "var(--green)"}"></i></div>
-        <b class="mono" style="text-align:right">${s == null ? "—" : Math.round(s)}</b><span class="why">${esc(P[k] ? (info[k] || (() => ""))(p) : "comes with the next reading")}</span></div>`; }).join("")}
+        <b class="mono" style="text-align:right">${s == null ? "—" : Math.round(s)}</b><span class="why">${esc(why)}</span></div>`; }).join("")}
     <div class="sub">Where the narratives are heading over the next days. Under 35 calm · 35–60 watch · over 60 pressure building. A part counts only once it has data and its test says it predicts; the others are shown, left out.</div>`;
 }
 

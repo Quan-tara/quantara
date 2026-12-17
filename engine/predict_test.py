@@ -464,6 +464,12 @@ def _tip_signal(session, now):
     return rep
 
 
+def _sector(session, now):
+    """17 Dec 2026: does trouble at restaurant brands show in the whole sector's sales (Census, small businesses included)?"""
+    from engine.sector_cost import test
+    return test(session, now)
+
+
 def _acts(session, now):
     """17 Dec 2026: past episodes where people acted (boycott, lawsuit, officials, a forced change) vs those that stayed talk."""
     from engine.acts import test_backtest
@@ -499,6 +505,7 @@ def build(session, now=None):
                     ("transmission_crisis_responses", _mn("test_crisis_responses")),
                     ("transmission_switching_costs", _mn("test_switching")),
                     ("transmission_acts_vs_talk", _acts),
+                    ("sector_cost", _sector),
                     ("product_basis_risk", _pr("test_basis_risk")),
                     ("product_protection_backtest", _pr("test_protection")),
                     ("product_bad_case", _pr("test_bad_case")),

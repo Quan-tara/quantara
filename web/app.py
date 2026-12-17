@@ -1944,6 +1944,12 @@ def api_audit():
         except Exception as e:
             session.rollback()
             out["narrative_reach"] = {"error": str(e)[:120]}
+        try:                                         # 17 Dec 2026: from gossip to behaviour — the dry run of "will people act on it?"
+            from engine.acts import report as acts_report
+            out["acts_dry_run"] = acts_report(session)
+        except Exception as e:
+            session.rollback()
+            out["acts_dry_run"] = {"error": str(e)[:120]}
         try:                                         # 12 Dec 2026: where the background collector is right now
             from engine.narrative_index import collector_status
             out["collector"] = collector_status()

@@ -329,6 +329,17 @@ def _narrative_counts(session, now):
 
 
 GROW_X = 1.25        # a narrative is growing when its SHARE of the stories read rose by a quarter or more
+# 17 Dec 2026: when WHICH stories count changes, the 3 days before and the 3 days after are not like with like — the
+# narratives read only counting stories, so on 14 Dec (real food stories first) the share carrying a narrative doubled
+# overnight. Momentum and the path wait until both their 3-day windows lie after the latest change (this date, or the
+# index's own rules start). Set it again whenever what counts changes.
+COLLECT_SINCE = 1797346800.0           # 15 Dec 2026 15:00 UTC: one event counted once (after 14 Dec: food stories first)
+
+
+def windows_clean(session, now):
+    """(True, since) when the last 6 days were all collected the same way; else (False, since)."""
+    since = max(COLLECT_SINCE, index_start(session))
+    return now - 6 * DAY >= since, since
 
 
 def _narratives(counts):
@@ -474,7 +485,10 @@ def outlook(session, value, now=None):
         session.rollback()
         counts = {}
         print(f"⚠️ outlook: {e}")
-    for name, fn in (("momentum", lambda: _momentum(session, now, counts)), ("path", lambda: _path(session, now, counts)),
+    clean, since = windows_clean(session, now)
+    wait = {"waiting_until": since + 6 * DAY, "collection_changed": since}
+    for name, fn in (("momentum", lambda: _momentum(session, now, counts) if clean else (None, wait)),
+                     ("path", lambda: _path(session, now, counts) if clean else (None, wait)),
                      ("action", lambda: _action(session, now, counts)), ("crowd", lambda: _crowd(session, now))):
         try:
             score, info = fn()

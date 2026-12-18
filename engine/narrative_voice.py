@@ -14,17 +14,20 @@ doing the grouping and is still shown, small, on the narrative's own page. Rewri
 narrative (at most every REDO_H hours), within its own daily share of AI calls.
 """
 import json
+import re
 import time
 
 from sqlalchemy import Column, Float, Integer, String, Text
 
 from db.database import Base
 
-V = 6                    # version of the prompt below: a higher one rewrites every narrative once (3 = quotes: US food only;
+V = 7                    # version of the prompt below: a higher one rewrites every narrative once (3 = quotes: US food only;
                          # 4 = a click headline from the freshest detail — read like a news outlet, dropped;
                          # 5 = 17 Dec 2026: the belief as gossip — passed on the way people tell it to each other;
                          # 6 = 17 Dec 2026: gossip + the case behind it ("…, like that $7 chalupa at Taco Bell") + a
-                         #     question that invites people in)
+                         #     question that invites people in;
+                         # 7 = 18 Dec 2026: openings varied across the board, brand names keep their capitals, the case
+                         #     never says more than its story (a franchisee is not the chain, a claim stays a claim))
                          # (2: the headline is the belief, never one brand — the brand goes in "what's new")
 REDO_H = 3               # a narrative's text is rewritten at most this often (when a newer story joined it)
 MAX_PER_RUN = 4
@@ -61,7 +64,7 @@ stories below are its evidence.
 The belief (neutral wording, used inside the site): "{claim}"
 Recent stories that carry it, newest first:
 {stories}
-{keep}
+{keep}{openings}
 Real gossip always comes with the case that set it off: "Did you hear about the $7 chalupa? Fast food just takes advantage
 of us now." Write three parts that are shown together as one title, plus a question:
 - "belief": the BELIEF told as GOSSIP, the way one person passes it on to another over coffee or in a group chat. At most
@@ -72,9 +75,12 @@ of us now." Write three parts that are shown together as one title, plus a quest
 - "case": the case people are talking about right now — the most striking recent story — that makes the belief concrete.
   At most 12 words, it MAY name the brand and the concrete detail (a price, a product, what was found). It continues the
   belief: start with a small linking word ("like", "and", "now", "the latest:"), lower case, unless the belief ends with
-  "?" — then it is its own short sentence ("Now it's lead in cinnamon."). Only what the story says: a claim or lawsuit
-  stays one ("is accused of", "got sued over").
-- "ask": one short question (at most 9 words) to the reader that invites them to add what THEY have seen or think
+  "?" — then it is its own short sentence ("Now it's lead in cinnamon."). Do not end the belief with a linking word.
+  Only what the story says, in its own facts: a claim or lawsuit stays one ("is accused of", "got sued over"), a word like
+  "toxic" or "poison" only as people's fear ("over 'forever chemical' fears"), one franchisee's bankruptcy is not the
+  chain's, selling a building over debt is not bankruptcy. Brand and place names keep their capitals (Wendy's, KFC,
+  Jack in the Box, California).
+- "ask": one short question (at most 9 words), starting with a capital letter, to the reader that invites them to add what THEY have seen or think
   ("Paid more for less lately? Where?", "Do you still trust the label?", "What's changed at your store?"). Not a yes/no
   quiz about the news, never leading people to attack someone.
 - "new": one short sentence, at most 20 words: what happened in the newest story, naming its brand, in plain words.
@@ -87,22 +93,64 @@ Shown together, for example:
 "Ever notice we only hear what's in our food after it's on the shelf? Now it's lead in cinnamon." — "Do you still trust the label?"
 Answer JSON only: {{"belief": "...", "case": "...", "ask": "...", "new": "..."{quote_json}}}"""
 
+_OPENINGS = """
+Other narratives on the board already open their belief with: {used}. Start this one differently, so the board does
+not sound the same line after line (another hearsay frame: "Heard that…", "Ever notice…?", "People are saying…",
+"Rumor is…", "Funny how…", "They say…").
+"""
+
 _KEEP = """
 The belief line is already written and stays the same (the belief has not changed): "{line}" — answer it again as "belief",
 exactly, and write the case, ask and new for the stories now.
 """
 
 
+_LINKS = ("and", "but", "like", "now", "so", "as", "with", "while", "the latest:")
+
+
+def _cap(x):
+    return x[:1].upper() + x[1:] if x else x
+
+
+def clean_belief(b):
+    """A belief line never ends on a linking word or a comma ("…hike what we pay, and" → "…hike what we pay")."""
+    b = " ".join((b or "").split()).strip()
+    while True:
+        b2 = re.sub(r"[\s,;:—–-]+$", "", b)
+        low = b2.lower()
+        cut = next((w for w in _LINKS if low.endswith(" " + w)), None)
+        if cut:
+            b2 = b2[: -len(cut)]
+        if b2 == b:
+            break
+        b = b2
+    return _cap(b)
+
+
 def title(belief, case):
     """The belief line and the case behind it, as one title."""
-    b, c = (belief or "").strip(), (case or "").strip()
+    b, c = clean_belief(belief), re.sub(r"^[\s,;:—–-]+", "", (case or "").strip())
     if not c:
         return b
     if not b:
-        return c[:1].upper() + c[1:]
+        return _cap(c)
     if b[-1] in "?.!":
-        return f"{b} {c[:1].upper() + c[1:]}"
+        return f"{b} {_cap(c)}"
     return f"{b}, {c}"
+
+
+def proper_names(text, names):
+    """Brand names written in lower case get their capitals back ("at wendy's" → "at Wendy's")."""
+    for n in sorted({x for x in names if x and any(ch.isupper() for ch in x)}, key=len, reverse=True):
+        text = re.sub(r"(?<![\w'])" + re.escape(n) + r"(?![\w])", n, text, flags=re.I)
+    return text
+
+
+def opening(line):
+    """The hearsay frame a belief line opens with ("Word is", "Apparently"…), for variety across the board."""
+    words = re.sub(r"[^\w' ]+", " ", (line or "").lower()).split()
+    return " ".join(words[:2]) if words[:1] in (["word"], ["heard"], ["rumor"], ["people"], ["funny"], ["ever"], ["they"]) \
+        else (words[0] if words else "")
 
 _QUOTE = """- "quote": the number of the ONE post below that best says this belief in a real person's words - clear on its own,
   on topic, about FOOD OR DRINK in the UNITED STATES (not medicine or devices, not another country), no insults at a private
@@ -165,7 +213,15 @@ def write(session, b, now, ask=None):
     posts = _posts(session, ids, now)
     old = session.get(NarrativeVoice, b.id)
     kept = old.belief_line if old is not None and (old.v or 0) == V and old.belief_line else None
+    used = {}
+    if not kept:
+        for (bl,) in session.query(NarrativeVoice.belief_line).filter(NarrativeVoice.v == V, NarrativeVoice.belief_id != b.id,
+                                                                      NarrativeVoice.belief_line.isnot(None)).all():
+            o = opening(bl)
+            used[o] = used.get(o, 0) + 1
+    common = ", ".join(f'"{o.capitalize()}" ({n}×)' for o, n in sorted(used.items(), key=lambda t: -t[1]) if n >= 2)
     prompt = _PROMPT.format(claim=b.claim or b.name, stories=stories, keep=_KEEP.format(line=kept) if kept else "",
+                            openings=_OPENINGS.format(used=common) if common else "",
                             quote_part=_QUOTE.format(posts="\n".join(f'{i + 1}. "{p["text"]}"' for i, p in enumerate(posts))) if posts else "",
                             quote_json=', "quote": 0' if posts else "")
     if ask is None:
@@ -176,8 +232,10 @@ def write(session, b, now, ask=None):
     except Exception:
         res = None
     res = res if isinstance(res, dict) else {}
-    line = kept or _clean(res.get("belief") or res.get("headline"), 160)   # the belief has not changed: its line stays
+    line = kept or clean_belief(_clean(res.get("belief") or res.get("headline"), 160))   # unchanged belief: its line stays
+    names = {l.brand for l in links if l.brand}
     case = _clean(res.get("case"), 160)
+    case = proper_names(case, names) if case else case
     if not line or not case:
         try:
             from engine.narratives import _ask_state
@@ -193,7 +251,7 @@ def write(session, b, now, ask=None):
     except (TypeError, ValueError):
         q = None
     row = session.get(NarrativeVoice, b.id) or NarrativeVoice(belief_id=b.id)
-    row.belief_line, row.case_line, row.ask = line, case, _clean(res.get("ask"), 140)
+    row.belief_line, row.case_line, row.ask = line, case, _cap(_clean(res.get("ask"), 140))
     row.headline, row.new = title(line, case)[:320], _clean(res.get("new"), 220)
     row.quote_text, row.quote_handle, row.quote_uri = (q["text"], q["handle"], q["uri"]) if q else (None, None, None)
     row.basis, row.v, row.ts = links[0].sid, V, now
@@ -235,7 +293,11 @@ def run(session=None, now=None, ask=None):
         except Exception:
             shown = []
         live = _live(session, now)
-        order = sorted(live, key=lambda b: (b.id not in shown, shown.index(b.id) if b.id in shown else 0, -b.last_ts))
+        have = {r.belief_id: r.v or 0 for r in session.query(NarrativeVoice.belief_id, NarrativeVoice.v).all()}
+        # 18 Dec 2026: every live narrative gets its text before the shown ones are refreshed for newer stories —
+        # refreshes used up the day's calls and the quieter narratives kept their flat names
+        order = sorted(live, key=lambda b: (have.get(b.id, 0) >= V, b.id not in shown,
+                                            shown.index(b.id) if b.id in shown else 0, -b.last_ts))
         for b in order:
             if done >= MAX_PER_RUN or _budget(now) <= 0:
                 break

@@ -803,7 +803,7 @@ def board_live(session, now=None, days=14, max_n=12):
     placed = {sid for n in shown for sid in n["listed_sids"]}
     waiting = sorted(sid for sid in listed - placed if story_state(session, sid) == "waiting")
     return {"narratives": shown, "now": now, "more": len(rest), "waiting_sids": waiting,
-            "more_list": [{"id": n["id"], "name": n.get("headline") or n["name"], "stories": n["stories"]} for n in rest[:40]]}
+            "more_list": [{"id": n["id"], "name": n.get("belief_line") or n.get("headline") or n["name"], "stories": n["stories"]} for n in rest[:40]]}
 
 
 def story_state(session, sid):

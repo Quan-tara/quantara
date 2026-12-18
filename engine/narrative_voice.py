@@ -21,13 +21,15 @@ from sqlalchemy import Column, Float, Integer, String, Text
 
 from db.database import Base
 
-V = 7                    # version of the prompt below: a higher one rewrites every narrative once (3 = quotes: US food only;
+V = 8                    # version of the prompt below: a higher one rewrites every narrative once (3 = quotes: US food only;
                          # 4 = a click headline from the freshest detail — read like a news outlet, dropped;
                          # 5 = 17 Dec 2026: the belief as gossip — passed on the way people tell it to each other;
                          # 6 = 17 Dec 2026: gossip + the case behind it ("…, like that $7 chalupa at Taco Bell") + a
                          #     question that invites people in;
                          # 7 = 18 Dec 2026: openings varied across the board, brand names keep their capitals, the case
-                         #     never says more than its story (a franchisee is not the chain, a claim stays a claim))
+                         #     never says more than its story (a franchisee is not the chain, a claim stays a claim);
+                         # 8 = 18 Dec 2026: short again — the title is the belief alone (≤10 words), the case its own
+                         #     small line "The latest: …", checked against its story by the second model)
                          # (2: the headline is the belief, never one brand — the brand goes in "what's new")
 REDO_H = 3               # a narrative's text is rewritten at most this often (when a newer story joined it)
 MAX_PER_RUN = 4
@@ -65,21 +67,19 @@ The belief (neutral wording, used inside the site): "{claim}"
 Recent stories that carry it, newest first:
 {stories}
 {keep}{openings}
-Real gossip always comes with the case that set it off: "Did you hear about the $7 chalupa? Fast food just takes advantage
-of us now." Write three parts that are shown together as one title, plus a question:
-- "belief": the BELIEF told as GOSSIP, the way one person passes it on to another over coffee or in a group chat. At most
-  14 words. A hearsay frame ("Apparently…", "Word is…", "Everyone's saying…", "Heard that…", "Ever notice…?"), a "they"
-  doing something to "us"/"you", the feeling inside it. About a kind of company (fast-food chains, grocery chains, stores,
-  snack makers…) — NO brand name, no numbers from one story: it must still fit when next week's stories arrive.
-  NOT a news headline, NOT a report ("People believe that…"), NOT a slogan.
-- "case": the case people are talking about right now — the most striking recent story — that makes the belief concrete.
-  At most 12 words, it MAY name the brand and the concrete detail (a price, a product, what was found). It continues the
-  belief: start with a small linking word ("like", "and", "now", "the latest:"), lower case, unless the belief ends with
-  "?" — then it is its own short sentence ("Now it's lead in cinnamon."). Do not end the belief with a linking word.
-  Only what the story says, in its own facts: a claim or lawsuit stays one ("is accused of", "got sued over"), a word like
-  "toxic" or "poison" only as people's fear ("over 'forever chemical' fears"), one franchisee's bankruptcy is not the
-  chain's, selling a building over debt is not bankruptcy. Brand and place names keep their capitals (Wendy's, KFC,
-  Jack in the Box, California).
+Real gossip always comes with the case that set it off. Write a short title, the case under it, and a question:
+- "belief": the TITLE — the BELIEF told as GOSSIP, the way one person passes it on to another over coffee or in a group
+  chat. AT MOST 10 WORDS. A hearsay frame ("Apparently…", "Word is…", "Heard that…", "Ever notice…?", "Funny how…"), a
+  "they" doing something to "us"/"you", the feeling inside it. About a kind of company (fast-food chains, grocery chains,
+  stores, snack makers…) — NO brand name, no numbers from one story: it must still fit when next week's stories arrive.
+  NOT a news headline, NOT a report ("People believe that…"), NOT a slogan. One line, no second sentence.
+- "case": the case people are talking about right now — the most striking recent story — shown under the title as
+  "The latest: <case>". AT MOST 12 WORDS, it names the brand and the concrete detail (a price, a product, what was found),
+  as a plain statement starting with the brand or the thing ("Chipotle is changing its grills after the backlash",
+  "Taco Bell's new chalupa costs nearly $7"). Only what the story says, in its own facts: a claim or lawsuit stays one
+  ("is accused of", "got sued over"), a word like "toxic" or "poison" only as people's fear ("over 'forever chemical'
+  fears"), one franchisee's bankruptcy is not the chain's, selling a building over debt is not bankruptcy. Brand and place
+  names keep their capitals (Wendy's, KFC, Jack in the Box, California).
 - "ask": one short question (at most 9 words), starting with a capital letter, to the reader that invites them to add what THEY have seen or think
   ("Paid more for less lately? Where?", "Do you still trust the label?", "What's changed at your store?"). Not a yes/no
   quiz about the news, never leading people to attack someone.
@@ -88,9 +88,9 @@ Everyday words everywhere — no jargon ("surveillance pricing", "shrinkflation"
 "narrative"). No exclamation marks, no ALL CAPS.
 {quote_part}
 Shown together, for example:
-"Word is fast food charges crazy prices for awful food, like that $7 chalupa at Taco Bell" — "Paid more for less lately? Where?"
-"Apparently restaurants use secret software to set what you pay, and Denny's just got sued over it" — "Noticed prices changing on you?"
-"Ever notice we only hear what's in our food after it's on the shelf? Now it's lead in cinnamon." — "Do you still trust the label?"
+"Word is fast food charges more for worse food" / The latest: "Taco Bell's new chalupa costs nearly $7" / "Paid more for less lately? Where?"
+"Apparently software decides what you pay now" / The latest: "Denny's got sued over its menu-pricing software" / "Noticed prices changing on you?"
+"Ever notice we hear what was in the food too late?" / The latest: "The FDA flagged lead in Rio Grande cinnamon" / "Do you still trust the label?"
 Answer JSON only: {{"belief": "...", "case": "...", "ask": "...", "new": "..."{quote_json}}}"""
 
 _OPENINGS = """
@@ -100,9 +100,18 @@ not sound the same line after line (another hearsay frame: "Heard that…", "Eve
 """
 
 _KEEP = """
-The belief line is already written and stays the same (the belief has not changed): "{line}" — answer it again as "belief",
+The title is already written and stays the same (the belief has not changed): "{line}" — answer it again as "belief",
 exactly, and write the case, ask and new for the stories now.
 """
+
+_CHECK = """A line shown under a narrative on a news site must not say more than its story does.
+The story: "{story}"
+The line: "{case}"
+Does the line state anything as fact that the story does not (a stronger word like "toxic", "poison", "fraud",
+"bankrupt", "illegal" when the story only reports a claim or a fear; a franchisee's trouble as the whole chain's; a wrong
+brand)? If it is faithful, answer {{"faithful": true}}. If not, answer {{"faithful": false, "line": "<the same line, at most
+12 words, saying only what the story says, brand names with their capitals>"}}.
+Answer JSON only."""
 
 
 _LINKS = ("and", "but", "like", "now", "so", "as", "with", "while", "the latest:")
@@ -235,7 +244,11 @@ def write(session, b, now, ask=None):
     line = kept or clean_belief(_clean(res.get("belief") or res.get("headline"), 160))   # unchanged belief: its line stays
     names = {l.brand for l in links if l.brand}
     case = _clean(res.get("case"), 160)
-    case = proper_names(case, names) if case else case
+    case = _cap(re.sub(r"^(?:the latest:|like|and|now|so)\s+", "", proper_names(case, names), flags=re.I)) if case else case
+    if case and len(line.split()) > 14:
+        line = None                                      # too long for a title: asked again next run
+    if case and line:
+        case = _checked(case, links, names)
     if not line or not case:
         try:
             from engine.narratives import _ask_state
@@ -252,12 +265,34 @@ def write(session, b, now, ask=None):
         q = None
     row = session.get(NarrativeVoice, b.id) or NarrativeVoice(belief_id=b.id)
     row.belief_line, row.case_line, row.ask = line, case, _cap(_clean(res.get("ask"), 140))
-    row.headline, row.new = title(line, case)[:320], _clean(res.get("new"), 220)
+    row.headline, row.new = line, _clean(res.get("new"), 220)        # the title is the belief alone; the case its own line
     row.quote_text, row.quote_handle, row.quote_uri = (q["text"], q["handle"], q["uri"]) if q else (None, None, None)
     row.basis, row.v, row.ts = links[0].sid, V, now
     session.merge(row)
     session.commit()
     return row
+
+
+def _checked(case, links, names, judge=None):
+    """The second model reads the case line against the story it most likely comes from; a line that says more is
+    replaced by its faithful version. The second model out → the line is kept (the first model was told the same rules)."""
+    words = {w for w in re.findall(r"[a-z']{4,}", case.lower())}
+    story = max(links[:6], key=lambda l: len(words & set(re.findall(r"[a-z']{4,}", (l.title or "").lower())))).title or ""
+    if judge is None:
+        try:
+            from engine.audit import judge
+        except Exception:
+            return case
+    try:
+        r = judge(_CHECK.format(story=story[:300], case=case), max_tokens=60)
+    except Exception:
+        r = None
+    _state["checked"] = _state.get("checked", 0) + 1
+    if isinstance(r, dict) and r.get("faithful") is False:
+        fixed = _clean(r.get("line"), 160)
+        _state["rewritten"] = _state.get("rewritten", 0) + 1
+        return _cap(proper_names(fixed, names)) if fixed else None
+    return case
 
 
 def _live(session, now):
@@ -328,7 +363,10 @@ def for_ids(session, ids):
     except Exception:
         session.rollback()
         return {}
-    return {r.belief_id: {"headline": r.headline, "new": r.new, "belief_line": r.belief_line, "ask": r.ask,
+    # rows written before 18 Dec (belief + case in one sentence) show their belief part alone until they are rewritten
+    return {r.belief_id: {"headline": r.belief_line if r.belief_line and (r.v or 0) in (6, 7) else r.headline,
+                          "new": r.new, "belief_line": r.belief_line, "ask": r.ask,
+                          "case": r.case_line if (r.v or 0) >= 8 else None,
                           "quote": {"text": r.quote_text, "handle": r.quote_handle, "url": post_url(r.quote_handle, r.quote_uri)}
                           if r.quote_text else None} for r in rows}
 

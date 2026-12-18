@@ -78,6 +78,7 @@ main { max-width: 1240px; margin: 0 auto; padding-top: 18px; display: grid; gap:
 .narr-claim { font-size: 12.5px; color: var(--muted); line-height: 1.45 }
 .narr-new { font-size: 13px; color: var(--text); line-height: 1.45 }
 .narr-crowd span { color: var(--text) }
+.narr-case { font-size: 13px; color: var(--muted); line-height: 1.4 } .narr-case b { color: var(--text); font-weight: 600 }
 .feed-it { display: grid; gap: 3px; padding-bottom: 8px; border-bottom: 1px solid var(--border) }
 .feed-it > a { color: var(--text); text-decoration: none; font-weight: 600; line-height: 1.35 } .feed-it > a:hover { color: var(--accent) }
 .feed-it .card-meta a { color: var(--accent); text-decoration: none }
@@ -718,6 +719,7 @@ function narrCard(n, bySid, now) {
   return `<div class="card narr">
     <div class="card-top"><span class="pill" style="background:#c4b5fd;color:var(--bg)">${esc((n.family_label || "narrative").toUpperCase())}</span><span class="tag">${esc(plainPhase(n))}</span>${n.one_brand ? `<span class="tag">one brand so far</span>` : ""}</div>
     <a class="narr-name" href="/n/${n.id}">${esc(n.headline || n.name)}</a>
+    ${n.case ? `<div class="narr-case"><b>The latest:</b> ${esc(n.case)}</div>` : ""}
     ${n.ask ? `<a class="narr-ask" href="/n/${n.id}">💬 ${esc(n.ask)}</a>`
       : n.new ? `<div class="narr-new"><b>What's new:</b> ${esc(n.new)}</div>` : `<div class="narr-claim">${esc(n.claim)}</div>`}
     ${quoteHtml(n.quote)}

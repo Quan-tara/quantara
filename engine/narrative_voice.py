@@ -40,6 +40,8 @@ QUOTE_CANDIDATES = 6
 
 _calls = {"day": None, "n": 0}
 _state = {"last": None}
+_skip = {}                 # 19 Dec 2026: a narrative whose answer broke the rules waits SKIP_H hours; the others go on
+SKIP_H = 3
 
 
 class NarrativeVoice(Base):
@@ -245,10 +247,23 @@ def write(session, b, now, ask=None):
     names = {l.brand for l in links if l.brand}
     case = _clean(res.get("case"), 160)
     case = _cap(re.sub(r"^(?:the latest:|like|and|now|so)\s+", "", proper_names(case, names), flags=re.I)) if case else case
-    if case and len(line.split()) > 14:
-        line = None                                      # too long for a title: asked again next run
+    why = None
+    if not line or not case:
+        why = None if not res else "no title or no case in the answer"
+    elif not kept and len(line.split()) > 14:
+        why = "title too long"
+    elif not kept and any(re.search(r"(?<![\w'])" + re.escape(n) + r"(?![\w])", line, re.I) for n in names if len(n) > 2):
+        why = "a brand name in the title"
+    if why:                                              # the AI answered, but not by the rules: this one waits, others go on
+        _state["rejected"] = _state.get("rejected", 0) + 1
+        _state["last_rejected"] = f"{why}: {line or case or ''}"[:160]
+        return False
     if case and line:
         case = _checked(case, links, names)
+        if not case:                                     # the second model found it unfaithful and gave no better line
+            _state["rejected"] = _state.get("rejected", 0) + 1
+            _state["last_rejected"] = "latest line not faithful to its story"
+            return False
     if not line or not case:
         try:
             from engine.narratives import _ask_state
@@ -338,8 +353,14 @@ def run(session=None, now=None, ask=None):
                 break
             if not _due(session, b, now):
                 continue
+            if _skip.get(b.id, 0) > now:
+                continue
             try:
-                if write(session, b, now, ask) is None:
+                got = write(session, b, now, ask)
+                if got is False:                            # an answer that broke the rules: retry in a few hours
+                    _skip[b.id] = now + SKIP_H * 3600
+                    continue
+                if got is None:
                     break                                   # the AI is not answering: try again next run
             except Exception as e:
                 session.rollback()
@@ -381,4 +402,6 @@ def status(session, now=None):
         return {"error": "not set up yet"}
     return {"live": len(live), "written": sum(1 for b in live if b.id in have),
             "calls_today": _calls["n"] if _calls["day"] == time.strftime("%Y-%m-%d", time.gmtime(now)) else 0,
-            "last_problem": _state["last"]}
+            "last_problem": _state["last"], "answers_rejected": _state.get("rejected", 0),
+            "last_rejected": _state.get("last_rejected"), "latest_lines_checked": _state.get("checked", 0),
+            "latest_lines_rewritten_by_second_model": _state.get("rewritten", 0)}
